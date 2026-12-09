@@ -264,6 +264,7 @@ public class PlayerActivity extends AppCompatActivity {
     private ExoPlayer player;
     private DefaultTrackSelector trackSelector;
     private KitKatRenderersFactory renderersFactory;
+    private OkHttpMediaDataSource.Factory okHttpDataSourceFactory;
     private DataSource.Factory dataSourceFactory;
     private VideoItem videoItem;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -1321,9 +1322,9 @@ public class PlayerActivity extends AppCompatActivity {
                     .build();
 
             // Base HttpDataSource with Conscrypt TLS 1.3/1.2 (KitKat API 19), keep-alive and connection pool
-            OkHttpMediaDataSource.Factory okHttpDataSourceFactory = new OkHttpMediaDataSource.Factory(
+            okHttpDataSourceFactory = new OkHttpMediaDataSource.Factory(
                     YouTubeApi.getInstance().getOkHttpClient(),
-                    YouTubeApi.VISIONOS_USER_AGENT);
+                    YouTubeApi.IOS_PRODUCER_USER_AGENT);
             okHttpDataSourceFactory.setTransferListener(bandwidthMeter);
 
             // Adaptive HTTP chunk sizing prevents KitKat memory spikes & CDN throttling on
@@ -1559,10 +1560,10 @@ public class PlayerActivity extends AppCompatActivity {
                         return;
                     }
 
-                    // 4. HTTP 403 recovery (v2.1.8): try ONLY remaining single clients cleanly
-                    // (ANDROID_VR -> VISIONOS -> IOS -> Piped), verifying exact resolution before accepting.
+                    // 4. HTTP 403 recovery (v2.1.10): try ONLY remaining single clients cleanly
+                    // (IOS_PRODUCER -> VISIONOS -> ANDROID_VR -> IOS -> Piped), verifying exact resolution before accepting.
                     int httpStatus = findHttpResponseStatusCode(error);
-                    if (httpStatus == 403 && http403RecoveryStage < 4) {
+                    if (httpStatus == 403 && http403RecoveryStage < 5) {
                         consecutiveErrorCount = 0;
                         final String prevQualityLabel = currentOpt != null ? currentOpt.getQualityLabel() : "AUTO";
                         final String failedClient = detectEffectiveClientName(
@@ -1685,6 +1686,7 @@ public class PlayerActivity extends AppCompatActivity {
     public static String detectClientTagFromUrl(String url) {
         if (url == null) return "UNK";
         if (url.contains("c=TVHTML5") || url.contains("/c/TVHTML5/")) return "TV";
+        if (url.contains("c=IOS_PRODUCER") || url.contains("/c/IOS_PRODUCER/")) return "IOSP";
         if (url.contains("c=ANDROID_VR") || url.contains("/c/ANDROID_VR/")) return "VR";
         if (url.contains("c=ANDROID") || url.contains("/c/ANDROID/")) return "AND";
         if (url.contains("c=IOS") || url.contains("/c/IOS/")) return "IOS";
@@ -1823,8 +1825,9 @@ public class PlayerActivity extends AppCompatActivity {
         }
         List<String> queue = new ArrayList<>();
         String[] candidates = {
-                YouTubeApi.ANDROID_VR_CLIENT_NAME,
+                YouTubeApi.IOS_PRODUCER_CLIENT_NAME,
                 YouTubeApi.VISIONOS_CLIENT_NAME,
+                YouTubeApi.ANDROID_VR_CLIENT_NAME,
                 YouTubeApi.IOS_CLIENT_NAME
         };
         for (String c : candidates) {
@@ -1979,7 +1982,7 @@ public class PlayerActivity extends AppCompatActivity {
         }
 
         final String clientName = recoveryQueue.get(queueIndex);
-        http403RecoveryStage = Math.min(4, http403RecoveryStage + 1);
+        http403RecoveryStage = Math.min(5, http403RecoveryStage + 1);
         http403TriedClients.add(clientName);
         final int generation = ++decoderAttemptGeneration;
         activeHlsManifestUrl = null;
@@ -2267,6 +2270,14 @@ public class PlayerActivity extends AppCompatActivity {
                             }
 
                             activeStreamSourceClient = result.sourceClient != null ? result.sourceClient : "";
+                            if (result.permanentlyFailedClients != null) {
+                                for (String failedInit : result.permanentlyFailedClients) {
+                                    String normFailed = YouTubeApi.normalizeClientName(failedInit);
+                                    if (!normFailed.isEmpty()) {
+                                        http403TriedClients.add(normFailed);
+                                    }
+                                }
+                            }
                             if (result.clientTrace != null && !result.clientTrace.isEmpty()) {
                                 http403TraceLines.add("Initial: " + result.clientTrace);
                                 Log.i(TAG, "Initial stream trace: " + result.clientTrace
@@ -2562,6 +2573,12 @@ public class PlayerActivity extends AppCompatActivity {
     private MediaSource buildMediaSource(StreamOption option) {
         if (option == null || option.getVideoUrl() == null || option.getVideoUrl().trim().isEmpty()) {
             return null;
+        }
+
+        if (okHttpDataSourceFactory != null) {
+            String effectiveClient = detectEffectiveClientName(
+                    option, activeHlsManifestUrl, activeStreamSourceClient, forceBypassHlsForCurrentOption);
+            okHttpDataSourceFactory.setUserAgent(YouTubeApi.resolveUserAgentForClient(effectiveClient));
         }
 
         MediaSource baseSource = null;

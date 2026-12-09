@@ -275,6 +275,18 @@ public class NetworkAndParserRegressionTest {
                 YouTubeApi.resolvePlaybackUserAgent(
                         "https://rr1---sn-abc.googlevideo.com/videoplayback/expire/123/itag/137/file/seg.ts",
                         "CustomUA"));
+        Assert.assertEquals(YouTubeApi.IOS_PRODUCER_USER_AGENT,
+                YouTubeApi.resolvePlaybackUserAgent(
+                        "https://rr1.googlevideo.com/videoplayback?c=IOS_PRODUCER&itag=136",
+                        "CustomUA"));
+        Assert.assertEquals(YouTubeApi.IOS_PRODUCER_USER_AGENT,
+                YouTubeApi.resolvePlaybackUserAgent(
+                        "https://manifest.googlevideo.com/api/manifest/hls_variant/expire/123/file/index.m3u8",
+                        YouTubeApi.IOS_PRODUCER_USER_AGENT));
+        Assert.assertEquals(YouTubeApi.IOS_USER_AGENT,
+                YouTubeApi.resolvePlaybackUserAgent(
+                        "https://rr1.googlevideo.com/videoplayback?c=IOS&itag=136",
+                        "CustomUA"));
         Assert.assertEquals(YouTubeApi.ANDROID_VR_USER_AGENT,
                 YouTubeApi.resolvePlaybackUserAgent(
                         "https://example.com/videoplayback?c=ANDROID_VR&itag=18",
@@ -629,28 +641,40 @@ public class NetworkAndParserRegressionTest {
     public void testYouTubeApi_ClientProfilePriorityAndWebUserAgent() {
         YouTubeApi api = YouTubeApi.getInstance();
         api.resetPrimaryClientProfile();
-        Assert.assertEquals("ANDROID_VR", api.getActiveClientProfileName());
+        Assert.assertEquals("IOS_PRODUCER", api.getActiveClientProfileName());
         Assert.assertEquals("VISIONOS", api.rotateClientProfileOn403());
-        Assert.assertEquals("IOS", api.rotateClientProfileOn403());
         Assert.assertEquals("ANDROID_VR", api.rotateClientProfileOn403());
+        Assert.assertEquals("IOS", api.rotateClientProfileOn403());
+        Assert.assertEquals("IOS_PRODUCER", api.rotateClientProfileOn403());
 
         // A recovery attempt must be one explicit client, not a hidden fallback chain.
-        Assert.assertEquals("VISIONOS", YouTubeApi.getRecoveryClientForStage("VR", 0));
-        Assert.assertEquals("IOS", YouTubeApi.getRecoveryClientForStage("VR", 1));
-        Assert.assertEquals("ANDROID_VR", YouTubeApi.getRecoveryClientForStage("IOS", 0));
+        Assert.assertEquals("VISIONOS", YouTubeApi.getRecoveryClientForStage("IOSP", 0));
+        Assert.assertEquals("ANDROID_VR", YouTubeApi.getRecoveryClientForStage("IOSP", 1));
+        Assert.assertEquals("IOS", YouTubeApi.getRecoveryClientForStage("IOSP", 2));
+        Assert.assertEquals("ANDROID_VR", YouTubeApi.getRecoveryClientForStage("VIS", 0));
+        Assert.assertEquals("IOS", YouTubeApi.getRecoveryClientForStage("VIS", 1));
+        Assert.assertEquals("IOS_PRODUCER", YouTubeApi.getRecoveryClientForStage("IOS", 0));
         Assert.assertEquals("VISIONOS", YouTubeApi.getRecoveryClientForStage("IOS", 1));
-        Assert.assertEquals("ANDROID_VR", YouTubeApi.getRecoveryClientForStage("UNK", 0));
+        Assert.assertEquals("IOS_PRODUCER", YouTubeApi.getRecoveryClientForStage("UNK", 0));
         Assert.assertEquals("VISIONOS", YouTubeApi.getRecoveryClientForStage("UNK", 1));
-        Assert.assertNull(YouTubeApi.getRecoveryClientForStage("IOS", 2));
+        Assert.assertNull(YouTubeApi.getRecoveryClientForStage("IOS", 3));
 
         Assert.assertEquals(YouTubeApi.VISIONOS_USER_AGENT,
                 YouTubeApi.resolvePlaybackUserAgent(
                         "https://rr1.googlevideo.com/videoplayback?c=WEB&itag=136",
                         "CustomUA"));
+        Assert.assertEquals(YouTubeApi.IOS_PRODUCER_USER_AGENT,
+                YouTubeApi.resolvePlaybackUserAgent(
+                        "https://rr1.googlevideo.com/videoplayback?c=IOS_PRODUCER&itag=136",
+                        "CustomUA"));
         Assert.assertEquals(YouTubeApi.ANDROID_VR_USER_AGENT,
                 YouTubeApi.resolvePlaybackUserAgent(
                         "https://rr1.googlevideo.com/videoplayback?c=ANDROID_VR&itag=136",
                         "CustomUA"));
+        Assert.assertEquals(YouTubeApi.IOS_PRODUCER_USER_AGENT,
+                YouTubeApi.resolveUserAgentForClient("IOSP"));
+        Assert.assertEquals(YouTubeApi.VISIONOS_USER_AGENT,
+                YouTubeApi.resolveUserAgentForClient("VISIONOS"));
     }
 
     @Test
@@ -780,6 +804,27 @@ public class NetworkAndParserRegressionTest {
             Assert.assertEquals("https://www.youtube.com", lastOrigin.get());
             Assert.assertEquals("https://www.youtube.com/tv", lastReferer.get());
             Assert.assertEquals(YouTubeApi.TVHTML5_USER_AGENT, lastUa.get());
+
+            // 3. IOS_PRODUCER DASH range request sends IOS_PRODUCER UA and NO Origin/Referer
+            String iosProdDashUrl = "http://127.0.0.1:" + port
+                    + "/videoplayback?host=googlevideo.com&itag=136&c=IOS_PRODUCER";
+            OkHttpTestBridge.openWithUrl(ds, iosProdDashUrl, new DataSpec((Uri) null, 4096, 512));
+            ds.close();
+            Assert.assertTrue(lastRequestLine.get().contains("range=4096-4607"));
+            Assert.assertEquals("", lastOrigin.get());
+            Assert.assertEquals("", lastReferer.get());
+            Assert.assertEquals(YouTubeApi.IOS_PRODUCER_USER_AGENT, lastUa.get());
+
+            // 4. Factory.setUserAgent updates HLS segment UA dynamically
+            OkHttpMediaDataSource.Factory factory = new OkHttpMediaDataSource.Factory(
+                    YouTubeApi.getInstance().getOkHttpClient(),
+                    YouTubeApi.VISIONOS_USER_AGENT);
+            factory.setUserAgent(YouTubeApi.IOS_PRODUCER_USER_AGENT);
+            OkHttpMediaDataSource hlsDs = factory.createDataSource();
+            String hlsSegUrl = "http://127.0.0.1:" + port + "/api/manifest/hls_variant/file/seg.ts";
+            OkHttpTestBridge.openWithUrl(hlsDs, hlsSegUrl, new DataSpec((Uri) null, 0, C.LENGTH_UNSET));
+            hlsDs.close();
+            Assert.assertEquals(YouTubeApi.IOS_PRODUCER_USER_AGENT, lastUa.get());
         }
     }
 
@@ -838,12 +883,19 @@ public class NetworkAndParserRegressionTest {
 
     @Test
     public void testYouTubeApi_NormalizeClientAndSingleClientNoCrossHlsLeak() {
+        Assert.assertEquals("IOS_PRODUCER", YouTubeApi.normalizeClientName("IOSP"));
+        Assert.assertEquals("IOS_PRODUCER", YouTubeApi.normalizeClientName("ios_producer"));
         Assert.assertEquals("ANDROID_VR", YouTubeApi.normalizeClientName("VR"));
         Assert.assertEquals("ANDROID_VR", YouTubeApi.normalizeClientName("android_vr"));
         Assert.assertEquals("VISIONOS", YouTubeApi.normalizeClientName("VIS"));
         Assert.assertEquals("IOS", YouTubeApi.normalizeClientName("ios"));
         Assert.assertEquals("TVHTML5", YouTubeApi.normalizeClientName("TV"));
         Assert.assertEquals("PIPED", YouTubeApi.normalizeClientName("PROXY"));
+
+        Assert.assertEquals("IOSP", PlayerActivity.detectClientTagFromUrl(
+                "https://rr1.googlevideo.com/videoplayback?itag=136&c=IOS_PRODUCER"));
+        Assert.assertEquals("IOS", PlayerActivity.detectClientTagFromUrl(
+                "https://rr1.googlevideo.com/videoplayback?itag=136&c=IOS"));
 
         // Populate HLS cache via VISIONOS fixture
         JsonObject visionWithHls = buildVisionOsVodFixture();
@@ -855,10 +907,12 @@ public class NetworkAndParserRegressionTest {
         JsonObject cleanVod = buildVisionOsVodFixture();
         cleanVod.getAsJsonObject("streamingData").remove("hlsManifestUrl");
         YouTubeApi.StreamListResult isolated = YouTubeApi.parsePlayerResponses(
-                cleanVod, null, "ANDROID_VR", "ANDROID_VR(only)", false);
+                cleanVod, null, "ANDROID_VR", "ANDROID_VR(only)", false,
+                Arrays.asList("VISIONOS"));
         Assert.assertNotNull(isolated);
         Assert.assertEquals("ANDROID_VR", isolated.sourceClient);
         Assert.assertEquals("ANDROID_VR(only)", isolated.clientTrace);
+        Assert.assertEquals(Collections.singletonList("VISIONOS"), isolated.permanentlyFailedClients);
         StreamOption opt720 = findByLabel(isolated.options, "720p");
         Assert.assertNotNull(opt720);
         Assert.assertNull("Isolated client parse must not inherit HLS manifest from S_HLS_URL_CACHE",
@@ -867,25 +921,30 @@ public class NetworkAndParserRegressionTest {
 
     @Test
     public void testPlayerActivity_BuildRemaining403RecoveryClientsAndResolutionMatch() {
-        // IOS failed -> tries ONLY ANDROID_VR, then VISIONOS, then PIPED (never repeats IOS)
+        // IOS_PRODUCER failed -> tries VISIONOS, ANDROID_VR, IOS, PIPED
         Assert.assertEquals(
-                Arrays.asList("ANDROID_VR", "VISIONOS", "PIPED"),
+                Arrays.asList("VISIONOS", "ANDROID_VR", "IOS", "PIPED"),
+                PlayerActivity.buildRemaining403RecoveryClients("IOSP", Collections.<String>emptySet()));
+
+        // IOS failed -> tries IOS_PRODUCER, VISIONOS, ANDROID_VR, PIPED (never repeats IOS)
+        Assert.assertEquals(
+                Arrays.asList("IOS_PRODUCER", "VISIONOS", "ANDROID_VR", "PIPED"),
                 PlayerActivity.buildRemaining403RecoveryClients("IOS", Collections.<String>emptySet()));
 
-        // Short client tag VR failed -> tries ONLY VISIONOS, IOS, PIPED
+        // Made-for-Kids scenario: VISIONOS & ANDROID_VR already failed during initial load, IOS hit 403 -> tries IOS_PRODUCER then PIPED (skips VISIONOS & ANDROID_VR)
+        Set<String> kidsInitialFailed = new HashSet<>(Arrays.asList("VISIONOS", "ANDROID_VR"));
         Assert.assertEquals(
-                Arrays.asList("VISIONOS", "IOS", "PIPED"),
+                Arrays.asList("IOS_PRODUCER", "PIPED"),
+                PlayerActivity.buildRemaining403RecoveryClients("IOS", kidsInitialFailed));
+
+        // Short client tag VR failed -> tries IOS_PRODUCER, VISIONOS, IOS, PIPED
+        Assert.assertEquals(
+                Arrays.asList("IOS_PRODUCER", "VISIONOS", "IOS", "PIPED"),
                 PlayerActivity.buildRemaining403RecoveryClients("VR", Collections.<String>emptySet()));
 
-        // VIS failed and IOS already tried -> skips both VIS and IOS -> ANDROID_VR, PIPED
-        Set<String> already = new HashSet<>(Arrays.asList("IOS"));
+        // TVHTML5 failed -> tries all four unauthenticated YouTube clients before PIPED
         Assert.assertEquals(
-                Arrays.asList("ANDROID_VR", "PIPED"),
-                PlayerActivity.buildRemaining403RecoveryClients("VIS", already));
-
-        // TVHTML5 failed -> tries all three unauthenticated YouTube clients before PIPED
-        Assert.assertEquals(
-                Arrays.asList("ANDROID_VR", "VISIONOS", "IOS", "PIPED"),
+                Arrays.asList("IOS_PRODUCER", "VISIONOS", "ANDROID_VR", "IOS", "PIPED"),
                 PlayerActivity.buildRemaining403RecoveryClients("TV", null));
 
         // Exact resolution check before accepting recovered client streams

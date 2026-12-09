@@ -119,5 +119,24 @@ public class AppErrorLoggerTest {
         Assert.assertEquals(2, logger.getEntriesByCategory("").size());
         Assert.assertEquals("Valid", logger.getEntries().get(1).title);
     }
+
+    @Test
+    public void testRecordQualityIssue_KeepsSummaryConciseWhilePreservingFullDetail() {
+        File store = new File(tempFolder.getRoot(), "concise_summary.json");
+        AppErrorLogger logger = new AppErrorLogger(store, 5);
+        String longTrace = "Initial: IOS_PRODUCER(ok)\nHTTP 403 sourceClient=IOS_PRODUCER (720p @ 01:00)\n"
+                + "Trying ONLY VISIONOS\nVISIONOS supplied 720p\nPlayback READY: 720p [VISIONOS]";
+        logger.recordQualityIssue(
+                "Phục hồi HTTP 403 -> 720p [VISIONOS]",
+                "Demo Video",
+                "abc123",
+                "720p",
+                "720p (VISIONOS)",
+                longTrace);
+
+        AppErrorLogger.ErrorEntry entry = logger.getEntries().get(0);
+        Assert.assertFalse("Summary must be single-line concise", entry.summary.contains("\n"));
+        Assert.assertTrue("Full trace must remain intact in detail", entry.detail.contains("Playback READY: 720p [VISIONOS]"));
+    }
 }
 

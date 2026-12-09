@@ -68,45 +68,65 @@ public class YouTubeApi {
             + " (Linux; U; Android 11) gzip";
 
     public static final String VISIONOS_CLIENT_NAME = "VISIONOS";
-    public static final String VISIONOS_CLIENT_VERSION = "0.1.0";
+    public static final String VISIONOS_CLIENT_VERSION = "1.02";
     public static final String VISIONOS_DEVICE_MODEL = "RealityDevice17,1";
-    public static final String VISIONOS_OS_VERSION = "26.6.0.23O770";
-    public static final String VISIONOS_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15";
+    public static final String VISIONOS_OS_VERSION = "26.5.23O471";
+    public static final String VISIONOS_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+
+    public static final String IOS_PRODUCER_CLIENT_NAME = "IOS_PRODUCER";
+    public static final String IOS_PRODUCER_CLIENT_VERSION = "0.147.945";
+    public static final String IOS_PRODUCER_USER_AGENT =
+            "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
 
     public static final String ANDROID_VR_CLIENT_NAME = "ANDROID_VR";
-    public static final String ANDROID_VR_CLIENT_VERSION = "1.65.10";
+    public static final String ANDROID_VR_CLIENT_VERSION = "1.62.27";
     public static final String ANDROID_VR_USER_AGENT =
-            "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+            "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
 
     public static final String IOS_CLIENT_NAME = "IOS";
-    public static final String IOS_CLIENT_VERSION = "20.10.4";
+    public static final String IOS_CLIENT_VERSION = "21.26.4";
     public static final String IOS_USER_AGENT =
-            "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+            "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
 
     public static final String TVHTML5_CLIENT_NAME = "TVHTML5";
-    public static final String TVHTML5_CLIENT_VERSION = "7.20250501.00.00";
+    public static final String TVHTML5_CLIENT_VERSION = "7.20260707.07.00";
     public static final String TVHTML5_USER_AGENT =
             "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version";
 
-    private static final String WEB_CLIENT_VERSION = "2.20250501.00.00";
+    private static final String WEB_CLIENT_VERSION = "2.20260708.00.00";
 
-    // Client order: 2 = ANDROID_VR (primary), 0 = VISIONOS, 1 = IOS.
-    // Android VR is tried first because current extractor references list it without
-    // the GVS PO-token requirement; some restricted content may still need fallbacks.
-    private volatile int activePrimaryProfile = 2;
+    // Client order: 3 = IOS_PRODUCER (primary - H.264+AAC, supports Made-for-Kids & Live, no 60s 403),
+    // 0 = VISIONOS (1.02), 2 = ANDROID_VR (1.62.27), 1 = IOS.
+    private volatile int activePrimaryProfile = 3;
 
     public synchronized String rotateClientProfileOn403() {
-        activePrimaryProfile = (activePrimaryProfile + 1) % 3;
+        switch (activePrimaryProfile) {
+            case 3:
+                activePrimaryProfile = 0; // IOS_PRODUCER -> VISIONOS
+                break;
+            case 0:
+                activePrimaryProfile = 2; // VISIONOS -> ANDROID_VR
+                break;
+            case 2:
+                activePrimaryProfile = 1; // ANDROID_VR -> IOS
+                break;
+            case 1:
+            default:
+                activePrimaryProfile = 3; // IOS -> IOS_PRODUCER
+                break;
+        }
         Log.w(TAG, "Rotated YouTube primary client profile on 403 -> " + getActiveClientProfileName());
         return getActiveClientProfileName();
     }
 
     public synchronized void resetPrimaryClientProfile() {
-        activePrimaryProfile = 2;
+        activePrimaryProfile = 3;
     }
 
     public String getActiveClientProfileName() {
         switch (activePrimaryProfile) {
+            case 3:
+                return IOS_PRODUCER_CLIENT_NAME;
             case 1:
                 return IOS_CLIENT_NAME;
             case 2:
@@ -190,10 +210,33 @@ public class YouTubeApi {
         }
     }
 
+    public static String resolveUserAgentForClient(String clientName) {
+        String norm = normalizeClientName(clientName);
+        if (IOS_PRODUCER_CLIENT_NAME.equals(norm)) {
+            return IOS_PRODUCER_USER_AGENT;
+        }
+        if (TVHTML5_CLIENT_NAME.equals(norm)) {
+            return TVHTML5_USER_AGENT;
+        }
+        if (ANDROID_VR_CLIENT_NAME.equals(norm)) {
+            return ANDROID_VR_USER_AGENT;
+        }
+        if (IOS_CLIENT_NAME.equals(norm)) {
+            return IOS_USER_AGENT;
+        }
+        if ("ANDROID".equals(norm)) {
+            return ANDROID_USER_AGENT;
+        }
+        return VISIONOS_USER_AGENT;
+    }
+
     public static String resolvePlaybackUserAgent(String url, String fallbackUserAgent) {
         if (url != null) {
             if (hasClientQueryParam(url, TVHTML5_CLIENT_NAME) || url.contains("/c/TVHTML5/")) {
                 return TVHTML5_USER_AGENT;
+            }
+            if (hasClientQueryParam(url, IOS_PRODUCER_CLIENT_NAME) || url.contains("/c/IOS_PRODUCER/")) {
+                return IOS_PRODUCER_USER_AGENT;
             }
             if (hasClientQueryParam(url, ANDROID_VR_CLIENT_NAME) || url.contains("/c/ANDROID_VR/")) {
                 return ANDROID_VR_USER_AGENT;
@@ -205,12 +248,18 @@ public class YouTubeApi {
                     || hasClientQueryParam(url, "MWEB") || url.contains("/c/MWEB/")
                     || hasClientQueryParam(url, "WEB_EMBEDDED_PLAYER")
                     || hasClientQueryParam(url, VISIONOS_CLIENT_NAME)
-                    || url.contains("/c/" + VISIONOS_CLIENT_NAME + "/")
-                    || url.contains("/manifest/hls_")
+                    || url.contains("/c/" + VISIONOS_CLIENT_NAME + "/")) {
+                return VISIONOS_USER_AGENT;
+            }
+            if (url.contains("/manifest/hls_")
                     || url.contains("manifest.googlevideo.com")
                     || url.contains("/seg.ts")
                     || url.contains(".m3u8")
                     || url.contains("/file/seg.ts")) {
+                if (IOS_PRODUCER_USER_AGENT.equals(fallbackUserAgent)
+                        || IOS_USER_AGENT.equals(fallbackUserAgent)) {
+                    return fallbackUserAgent;
+                }
                 return VISIONOS_USER_AGENT;
             }
             if (hasClientQueryParam(url, "ANDROID") || url.contains("/c/ANDROID/")) {
@@ -254,6 +303,9 @@ public class YouTubeApi {
         if ("VIS".equals(u) || "VISIONOS".equals(u)) {
             return VISIONOS_CLIENT_NAME;
         }
+        if ("IOSP".equals(u) || "IOS_PRODUCER".equals(u)) {
+            return IOS_PRODUCER_CLIENT_NAME;
+        }
         if ("IOS".equals(u)) {
             return IOS_CLIENT_NAME;
         }
@@ -280,10 +332,18 @@ public class YouTubeApi {
         public final String publishDate;
         public final String sourceClient;
         public final String clientTrace;
+        public final List<String> permanentlyFailedClients;
 
         public StreamListResult(List<StreamOption> options, int defaultIndex, String title, String channel,
                 List<CaptionTrack> captions, boolean isLive, String viewCountText, String publishDate,
                 String sourceClient, String clientTrace) {
+            this(options, defaultIndex, title, channel, captions, isLive, viewCountText, publishDate,
+                    sourceClient, clientTrace, null);
+        }
+
+        public StreamListResult(List<StreamOption> options, int defaultIndex, String title, String channel,
+                List<CaptionTrack> captions, boolean isLive, String viewCountText, String publishDate,
+                String sourceClient, String clientTrace, List<String> permanentlyFailedClients) {
             this.options = options;
             this.defaultIndex = defaultIndex;
             this.title = title != null ? title : "";
@@ -294,6 +354,9 @@ public class YouTubeApi {
             this.publishDate = publishDate != null ? publishDate : "";
             this.sourceClient = sourceClient != null ? sourceClient : "";
             this.clientTrace = clientTrace != null ? clientTrace : "";
+            this.permanentlyFailedClients = permanentlyFailedClients != null
+                    ? new ArrayList<>(permanentlyFailedClients)
+                    : new ArrayList<String>();
         }
 
         public StreamListResult(List<StreamOption> options, int defaultIndex, String title, String channel,
@@ -678,7 +741,9 @@ public class YouTubeApi {
             }
         };
 
-        if (ANDROID_VR_CLIENT_NAME.equals(targetClient)) {
+        if (IOS_PRODUCER_CLIENT_NAME.equals(targetClient)) {
+            requestIosProducerPlayerJson(videoId, singleCallback);
+        } else if (ANDROID_VR_CLIENT_NAME.equals(targetClient)) {
             requestAndroidVrPlayerJson(videoId, singleCallback);
         } else if (VISIONOS_CLIENT_NAME.equals(targetClient)) {
             requestVisionOsPlayerJson(videoId, true, singleCallback);
@@ -701,12 +766,13 @@ public class YouTubeApi {
 
     /** Returns a deterministic recovery order after the actual failed URL client. */
     public static String getRecoveryClientForStage(String failedClientTag, int stage) {
-        if (stage < 0 || stage > 1) {
+        if (stage < 0 || stage > 2) {
             return null;
         }
         final String[] order = {
-                ANDROID_VR_CLIENT_NAME,
+                IOS_PRODUCER_CLIENT_NAME,
                 VISIONOS_CLIENT_NAME,
+                ANDROID_VR_CLIENT_NAME,
                 IOS_CLIENT_NAME
         };
         String failed = normalizeClientName(failedClientTag);
@@ -727,11 +793,19 @@ public class YouTubeApi {
         final JsonObject json;
         final String sourceClient;
         final String trace;
+        final List<String> permanentlyFailedClients;
 
         PrimaryJsonOutcome(JsonObject json, String sourceClient, String trace) {
+            this(json, sourceClient, trace, null);
+        }
+
+        PrimaryJsonOutcome(JsonObject json, String sourceClient, String trace, List<String> permanentlyFailedClients) {
             this.json = json;
             this.sourceClient = sourceClient != null ? sourceClient : "";
             this.trace = trace != null ? trace : "";
+            this.permanentlyFailedClients = permanentlyFailedClients != null
+                    ? new ArrayList<>(permanentlyFailedClients)
+                    : new ArrayList<String>();
         }
     }
 
@@ -745,6 +819,7 @@ public class YouTubeApi {
         private JsonObject primaryJson;
         private String primarySourceClient = "";
         private String primaryClientTrace = "";
+        private List<String> primaryPermanentlyFailedClients = new ArrayList<>();
         private JsonObject androidJson;
         private String primaryError;
         private String androidError;
@@ -776,12 +851,13 @@ public class YouTubeApi {
                             outcome != null ? outcome.json : null,
                             outcome != null ? outcome.sourceClient : "",
                             outcome != null ? outcome.trace : "",
+                            outcome != null ? outcome.permanentlyFailedClients : null,
                             null);
                 }
 
                 @Override
                 public void onError(String error) {
-                    onPrimaryCompleted(null, "", "", error);
+                    onPrimaryCompleted(null, "", "", null, error);
                 }
             };
             if (forceUnauthenticated) {
@@ -807,6 +883,7 @@ public class YouTubeApi {
                 JsonObject result,
                 String sourceClient,
                 String trace,
+                List<String> permanentlyFailed,
                 String error) {
             if (finished) {
                 return;
@@ -819,6 +896,9 @@ public class YouTubeApi {
             primaryJson = result;
             primarySourceClient = sourceClient != null ? sourceClient : "";
             primaryClientTrace = trace != null ? trace : "";
+            primaryPermanentlyFailedClients = permanentlyFailed != null
+                    ? new ArrayList<>(permanentlyFailed)
+                    : new ArrayList<String>();
             primaryError = error;
 
             if (androidDone) {
@@ -881,6 +961,7 @@ public class YouTubeApi {
             final JsonObject aJson = this.androidJson;
             final String pSource = this.primarySourceClient;
             final String pTrace = this.primaryClientTrace;
+            final List<String> pFailed = new ArrayList<>(this.primaryPermanentlyFailedClients);
             final String pErr = this.primaryError;
             final String aErr = this.androidError;
 
@@ -891,7 +972,7 @@ public class YouTubeApi {
                             ? pSource
                             : (isPlayablePlayerJson(aJson) ? "ANDROID" : "");
                     parsed = parsePlayerResponses(
-                            pJson, aJson, effectiveSource, pTrace, false);
+                            pJson, aJson, effectiveSource, pTrace, false, pFailed);
                 } catch (Throwable t) {
                     Log.e(TAG, "Lỗi phân tích phản hồi trình phát cho " + videoId, t);
                 }
@@ -1001,7 +1082,8 @@ public class YouTubeApi {
                             @Override
                             public void onSuccess(PrimaryJsonOutcome out) {
                                 callback.onSuccess(new PrimaryJsonOutcome(
-                                        out.json, out.sourceClient, "TVHTML5(" + reason + ") -> " + out.trace));
+                                        out.json, out.sourceClient, "TVHTML5(" + reason + ") -> " + out.trace,
+                                        out.permanentlyFailedClients));
                             }
 
                             @Override
@@ -1020,7 +1102,8 @@ public class YouTubeApi {
                         @Override
                         public void onSuccess(PrimaryJsonOutcome out) {
                             callback.onSuccess(new PrimaryJsonOutcome(
-                                    out.json, out.sourceClient, "TVHTML5(err) -> " + out.trace));
+                                    out.json, out.sourceClient, "TVHTML5(err) -> " + out.trace,
+                                    out.permanentlyFailedClients));
                         }
 
                         @Override
@@ -1040,14 +1123,20 @@ public class YouTubeApi {
             final ApiCallback<PrimaryJsonOutcome> callback) {
         final int profile = activePrimaryProfile;
         final String[] order;
-        if (profile == 1) {
-            order = new String[] { IOS_CLIENT_NAME, ANDROID_VR_CLIENT_NAME, VISIONOS_CLIENT_NAME };
+        if (profile == 3) {
+            order = new String[] {
+                    IOS_PRODUCER_CLIENT_NAME, VISIONOS_CLIENT_NAME, ANDROID_VR_CLIENT_NAME, IOS_CLIENT_NAME };
+        } else if (profile == 1) {
+            order = new String[] {
+                    IOS_CLIENT_NAME, IOS_PRODUCER_CLIENT_NAME, VISIONOS_CLIENT_NAME, ANDROID_VR_CLIENT_NAME };
         } else if (profile == 2) {
-            order = new String[] { ANDROID_VR_CLIENT_NAME, VISIONOS_CLIENT_NAME, IOS_CLIENT_NAME };
+            order = new String[] {
+                    ANDROID_VR_CLIENT_NAME, IOS_PRODUCER_CLIENT_NAME, VISIONOS_CLIENT_NAME, IOS_CLIENT_NAME };
         } else {
-            order = new String[] { VISIONOS_CLIENT_NAME, IOS_CLIENT_NAME, ANDROID_VR_CLIENT_NAME };
+            order = new String[] {
+                    VISIONOS_CLIENT_NAME, IOS_PRODUCER_CLIENT_NAME, ANDROID_VR_CLIENT_NAME, IOS_CLIENT_NAME };
         }
-        requestClientOrderWithFallbackTrace(videoId, order, 0, "", callback);
+        requestClientOrderWithFallbackTrace(videoId, order, 0, "", new ArrayList<String>(), callback);
     }
 
     private void requestClientOrderWithFallbackTrace(
@@ -1055,6 +1144,7 @@ public class YouTubeApi {
             final String[] order,
             final int index,
             final String prefixTrace,
+            final List<String> permanentlyFailed,
             final ApiCallback<PrimaryJsonOutcome> callback) {
         if (index >= order.length) {
             callback.onError(prefixTrace.isEmpty() ? "Tất cả client dự phòng đều thất bại" : prefixTrace);
@@ -1068,15 +1158,19 @@ public class YouTubeApi {
                     String t = prefixTrace.isEmpty()
                             ? (clientName + "(ok)")
                             : (prefixTrace + " -> " + clientName + "(ok)");
-                    callback.onSuccess(new PrimaryJsonOutcome(result, clientName, t));
+                    callback.onSuccess(new PrimaryJsonOutcome(result, clientName, t, permanentlyFailed));
                 } else {
                     String reason = extractPlayabilityReason(result, "unplayable");
+                    if (isPermanentBlockStatus(result) && !permanentlyFailed.contains(clientName)) {
+                        permanentlyFailed.add(clientName);
+                    }
                     String nextTrace = prefixTrace.isEmpty()
                             ? (clientName + "(" + reason + ")")
                             : (prefixTrace + " -> " + clientName + "(" + reason + ")");
                     if (index + 1 < order.length) {
                         Log.w(TAG, clientName + " không phát được (" + reason + "), chuyển sang " + order[index + 1]);
-                        requestClientOrderWithFallbackTrace(videoId, order, index + 1, nextTrace, callback);
+                        requestClientOrderWithFallbackTrace(
+                                videoId, order, index + 1, nextTrace, permanentlyFailed, callback);
                     } else {
                         callback.onError(nextTrace);
                     }
@@ -1091,14 +1185,17 @@ public class YouTubeApi {
                         : (prefixTrace + " -> " + clientName + "(err:" + errText + ")");
                 if (index + 1 < order.length) {
                     Log.w(TAG, clientName + " lỗi (" + errText + "), chuyển sang " + order[index + 1]);
-                    requestClientOrderWithFallbackTrace(videoId, order, index + 1, nextTrace, callback);
+                    requestClientOrderWithFallbackTrace(
+                            videoId, order, index + 1, nextTrace, permanentlyFailed, callback);
                 } else {
                     callback.onError(nextTrace);
                 }
             }
         };
 
-        if (ANDROID_VR_CLIENT_NAME.equals(clientName)) {
+        if (IOS_PRODUCER_CLIENT_NAME.equals(clientName)) {
+            requestIosProducerPlayerJson(videoId, singleCb);
+        } else if (ANDROID_VR_CLIENT_NAME.equals(clientName)) {
             requestAndroidVrPlayerJson(videoId, singleCb);
         } else if (IOS_CLIENT_NAME.equals(clientName)) {
             requestIosPlayerJson(videoId, singleCb);
@@ -1300,6 +1397,80 @@ public class YouTubeApi {
             executeSimplePlayerRequest(rb.build(), "ANDROID_VR", callback);
         } catch (Exception e) {
             callback.onError("Lỗi tạo yêu cầu ANDROID_VR: " + e.getMessage());
+        }
+    }
+
+    private void requestIosProducerPlayerJson(final String videoId, final ApiCallback<JsonObject> callback) {
+        executeIosProducerPlayerCall(videoId, null, new ApiCallback<JsonObject>() {
+            @Override
+            public void onSuccess(JsonObject result) {
+                if (isPlayablePlayerJson(result) || isPermanentBlockStatus(result)) {
+                    callback.onSuccess(result);
+                    return;
+                }
+                fetchVisionOsVisitorData(new ApiCallback<String>() {
+                    @Override
+                    public void onSuccess(String freshVisitorData) {
+                        executeIosProducerPlayerCall(videoId, freshVisitorData, callback);
+                    }
+
+                    @Override
+                    public void onError(String error) {
+                        callback.onSuccess(result);
+                    }
+                });
+            }
+
+            @Override
+            public void onError(String error) {
+                callback.onError(error);
+            }
+        });
+    }
+
+    private void executeIosProducerPlayerCall(
+            final String videoId,
+            final String visitorData,
+            final ApiCallback<JsonObject> callback) {
+        try {
+            JsonObject client = new JsonObject();
+            client.addProperty("clientName", IOS_PRODUCER_CLIENT_NAME);
+            client.addProperty("clientVersion", IOS_PRODUCER_CLIENT_VERSION);
+            client.addProperty("deviceMake", "Apple");
+            client.addProperty("deviceModel", "iPhone16,2");
+            client.addProperty("osName", "iPhone");
+            client.addProperty("osVersion", "18.3.2.22D82");
+            client.addProperty("userAgent", IOS_PRODUCER_USER_AGENT);
+            if (visitorData != null && !visitorData.isEmpty()) {
+                client.addProperty("visitorData", visitorData);
+            }
+            client.addProperty("hl", "vi");
+            client.addProperty("gl", "VN");
+
+            JsonObject context = new JsonObject();
+            context.add("client", client);
+
+            JsonObject root = new JsonObject();
+            root.add("context", context);
+            root.addProperty("videoId", videoId);
+            root.addProperty("cpn", randomAlphaNum(16));
+            root.addProperty("contentCheckOk", true);
+            root.addProperty("racyCheckOk", true);
+
+            Request.Builder rb = new Request.Builder()
+                    .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+                    .post(RequestBody.create(JSON_MEDIA, root.toString()))
+                    .addHeader("Content-Type", "application/json")
+                    .addHeader("User-Agent", IOS_PRODUCER_USER_AGENT)
+                    .addHeader("X-YouTube-Client-Name", "92")
+                    .addHeader("X-YouTube-Client-Version", IOS_PRODUCER_CLIENT_VERSION);
+            if (visitorData != null && !visitorData.isEmpty()) {
+                rb.addHeader("X-Goog-Visitor-Id", visitorData);
+            }
+
+            executeSimplePlayerRequest(rb.build(), IOS_PRODUCER_CLIENT_NAME, callback);
+        } catch (Exception e) {
+            callback.onError("Lỗi tạo yêu cầu IOS_PRODUCER: " + e.getMessage());
         }
     }
 
@@ -1550,6 +1721,7 @@ public class YouTubeApi {
         client.addProperty("deviceModel", VISIONOS_DEVICE_MODEL);
         client.addProperty("osName", "visionOS");
         client.addProperty("osVersion", VISIONOS_OS_VERSION);
+        client.addProperty("userAgent", VISIONOS_USER_AGENT);
         client.addProperty("hl", "vi");
         client.addProperty("gl", "VN");
         client.addProperty("utcOffsetMinutes", 0);
@@ -1713,6 +1885,17 @@ public class YouTubeApi {
             String sourceClient,
             String clientTrace,
             boolean allowCachedHls) {
+        return parsePlayerResponses(primaryJson, progressiveFallbackJson, sourceClient, clientTrace, allowCachedHls,
+                null);
+    }
+
+    public static StreamListResult parsePlayerResponses(
+            JsonObject primaryJson,
+            JsonObject progressiveFallbackJson,
+            String sourceClient,
+            String clientTrace,
+            boolean allowCachedHls,
+            List<String> permanentlyFailedClients) {
         JsonObject effectivePrimary = isPlayablePlayerJson(primaryJson)
                 ? primaryJson
                 : (isPlayablePlayerJson(progressiveFallbackJson) ? progressiveFallbackJson : null);
@@ -1828,7 +2011,7 @@ public class YouTubeApi {
         }
         int defIdx = pickDefaultStreamIndex(sortedList, isLive);
         return new StreamListResult(sortedList, defIdx, videoTitle, author, captionTracks, isLive,
-                viewCountFormatted, publishDateText, sourceClient, clientTrace);
+                viewCountFormatted, publishDateText, sourceClient, clientTrace, permanentlyFailedClients);
     }
 
     public static String formatVietnameseViewCount(String rawCount) {
@@ -2207,9 +2390,7 @@ public class YouTubeApi {
     }
 
     private static final String[] PIPED_INSTANCES = {
-            "https://api.piped.private.coffee/streams/",
-            "https://pipedapi.kavin.rocks/streams/",
-            "https://pipedapi.adminforge.de/streams/"
+            "https://api.piped.private.coffee/streams/"
     };
 
     public void getPipedHdStreams(final String videoId, final ApiCallback<StreamListResult> callback) {

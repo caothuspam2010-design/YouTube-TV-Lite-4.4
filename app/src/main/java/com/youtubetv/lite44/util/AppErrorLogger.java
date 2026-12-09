@@ -187,10 +187,16 @@ public class AppErrorLogger {
             summary.append("Thực tế: ").append(actualQuality);
         }
         if (reason != null && !reason.isEmpty()) {
-            if (summary.length() > 0) {
-                summary.append(" | ");
+            String shortReason = reason.split("\\r?\\n", 2)[0].trim();
+            if (shortReason.length() > 110) {
+                shortReason = shortReason.substring(0, 107) + "...";
             }
-            summary.append(reason);
+            if (!shortReason.isEmpty()) {
+                if (summary.length() > 0) {
+                    summary.append(" | ");
+                }
+                summary.append(shortReason);
+            }
         }
 
         StringBuilder detail = new StringBuilder();

@@ -1,6 +1,6 @@
 {
-  "versionCode": 60,
-  "versionName": "2.1.9",
-  "apkUrl": "https://github.com/caothuspam2010-design/YouTube-TV-Lite-4.4/releases/download/v2.1.9/YouTube_TV_Lite_v2.1.9.apk",
-  "changelog": "- Thêm nút Cập nhật OTA qua GitHub trên Header TV, Sidebar TV, Top Bar Điện thoại và Cài đặt (hỗ trợ Android 4.4.2 KitKat đến Android 12+ với Conscrypt TLS 1.3/1.2 + SNI + FileProvider)\n- Sửa lỗi nghiêm trọng rớt phát sớm khi phục hồi EOF trong YouTubeChunkedDataSource và rò rỉ Socket/ExoPlayer/WAKE_LOCK\n- Chuyển giải mã Rhino JS sang luồng nền (chống ANR), sửa lỗi nhầm 1440p thành 144p, hoàn thiện chuỗi dự phòng 403 (ANDROID_VR / VISIONOS / IOS / Piped) và giữ cache Trang chủ khi mất mạng\n- Sửa lỗi tua D-Pad trên thanh seekbar TV, chữ trắng nền trắng ở Nhật ký lỗi, chống lặp crash-restart vô hạn và tăng độ ổn định SQLite/Glide/OAuth"
+  "versionCode": 61,
+  "versionName": "2.1.10",
+  "apkUrl": "https://github.com/caothuspam2010-design/YouTube-TV-Lite-4.4/releases/download/v2.1.10/YouTube_TV_Lite_v2.1.10.apk",
+  "changelog": "- Sửa triệt để lỗi HTTP 403 dừng ở phút 01:00 trên ANDROID_VR 1.65.10 và IOS khi xem video thường và video trẻ em (Made for Kids)\n- Tích hợp luồng IOS_PRODUCER (0.147.945 - H.264/AAC tương thích hoàn hảo Android 4.4 KitKat, hỗ trợ cả video trẻ em, video dài và Live HLS không bị cắt 60 giây)\n- Nâng cấp VISIONOS lên 1.02 và hạ ANDROID_VR về 1.62.27 ổn định (chuỗi ưu tiên: IOS_PRODUCER -> VISIONOS -> ANDROID_VR -> IOS)\n- Đồng bộ động User-Agent theo client đang phát cho HLS/DASH, bỏ qua các client đã báo không khả dụng khi phục hồi 403 và loại bỏ các máy chủ Piped đã chết (HTTP 410/525)\n- Làm gọn phần tóm tắt trong Nhật ký lỗi để không lặp lại chuỗi chẩn đoán dài"
 }

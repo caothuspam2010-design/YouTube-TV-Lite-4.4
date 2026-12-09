@@ -61,7 +61,7 @@ public class OkHttpMediaDataSource extends BaseDataSource implements HttpDataSou
 
     public static class Factory implements HttpDataSource.Factory {
         private final OkHttpClient okHttpClient;
-        private final String userAgent;
+        private volatile String userAgent;
         private final Map<String, String> defaultRequestProperties = new HashMap<>();
         private TransferListener transferListener;
 
@@ -75,6 +75,17 @@ public class OkHttpMediaDataSource extends BaseDataSource implements HttpDataSou
             if (defaultRequestProperties != null) {
                 this.defaultRequestProperties.putAll(defaultRequestProperties);
             }
+        }
+
+        public Factory setUserAgent(String userAgent) {
+            if (userAgent != null && !userAgent.trim().isEmpty()) {
+                this.userAgent = userAgent;
+            }
+            return this;
+        }
+
+        public String getUserAgent() {
+            return this.userAgent;
         }
 
         public Factory setTransferListener(TransferListener transferListener) {
@@ -196,6 +207,7 @@ public class OkHttpMediaDataSource extends BaseDataSource implements HttpDataSou
         boolean isNativeOrHlsUrl = finalUrl != null && (finalUrl.contains("c=ANDROID_VR") || finalUrl.contains("/c/ANDROID_VR/")
                 || finalUrl.contains("c=ANDROID") || finalUrl.contains("/c/ANDROID/")
                 || finalUrl.contains("c=VISIONOS") || finalUrl.contains("/c/VISIONOS/")
+                || finalUrl.contains("c=IOS_PRODUCER") || finalUrl.contains("/c/IOS_PRODUCER/")
                 || finalUrl.contains("c=IOS") || finalUrl.contains("/c/IOS/")
                 || finalUrl.contains("/manifest/hls_")
                 || finalUrl.contains("manifest.googlevideo.com")
