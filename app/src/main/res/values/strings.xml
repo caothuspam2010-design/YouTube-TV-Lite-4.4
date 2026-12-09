@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">YouTube TV Lite</string>
+    <string name="banner_title">YouTube TV Lite</string>
+    <string name="search_hint">Nhập từ khóa tìm kiếm...</string>
+    <string name="loading">Đang tải video...</string>
+    <string name="no_video">Không tìm thấy video nào.</string>
+    <string name="retry">Thử lại</string>
+    <string name="press_back_exit">Nhấn BACK lần nữa để thoát</string>
+    <string name="ad_free_badge">Chặn QC 100%</string>
+</resources>

@@ -1,0 +1,315 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg_dark"
+    android:orientation="vertical"
+    android:paddingStart="14dp"
+    android:paddingTop="12dp"
+    android:paddingEnd="14dp"
+    android:paddingBottom="10dp">
+
+    <!-- Search Header Bar -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/btnBack"
+            android:layout_width="wrap_content"
+            android:layout_height="44dp"
+            android:background="@drawable/bg_btn_youtube_tv"
+            android:clickable="true"
+            android:focusable="true"
+            android:minWidth="44dp"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:text="← Quay lại"
+            android:textColor="@color/text_white"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <EditText
+            android:id="@+id/etSearchQuery"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_search_input"
+            android:clickable="true"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:hint="@string/search_hint"
+            android:imeOptions="actionSearch"
+            android:inputType="text"
+            android:minWidth="120dp"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:singleLine="true"
+            android:textColor="@color/text_white"
+            android:textColorHint="@color/text_dim"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/btnClearSearch"
+            android:layout_width="wrap_content"
+            android:layout_height="44dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_btn_youtube_tv"
+            android:clickable="true"
+            android:focusable="true"
+            android:minWidth="40dp"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:text="✕ Xóa"
+            android:textColor="@color/text_white"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btnDoSearch"
+            android:layout_width="wrap_content"
+            android:layout_height="44dp"
+            android:background="@drawable/bg_btn_youtube_primary"
+            android:clickable="true"
+            android:focusable="true"
+            android:minWidth="44dp"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:text="🔍 Tìm kiếm"
+            android:textColor="@color/text_white"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Main Content Split: Left = TV Virtual Keyboard, Right = Results & Suggestions -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="10dp"
+        android:layout_weight="1"
+        android:orientation="horizontal">
+
+        <!-- Left: YouTube TV On-Screen Virtual Keyboard (D-Pad remote friendly) -->
+        <LinearLayout
+            android:id="@+id/layoutVirtualKeyboard"
+            android:layout_width="294dp"
+            android:layout_height="match_parent"
+            android:background="@drawable/bg_rail_container"
+            android:orientation="vertical"
+            android:padding="8dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="6dp"
+                android:gravity="center"
+                android:text="⌨ BÀN PHÍM TIVI (REMOTE)"
+                android:textColor="@color/text_gray"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <!-- Row 1: A B C D E F -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:layout_marginBottom="4dp"
+                android:orientation="horizontal">
+
+                <TextView android:id="@+id/key_A" style="@style/TvKeyStyle" android:text="A" />
+                <TextView android:id="@+id/key_B" style="@style/TvKeyStyle" android:text="B" />
+                <TextView android:id="@+id/key_C" style="@style/TvKeyStyle" android:text="C" />
+                <TextView android:id="@+id/key_D" style="@style/TvKeyStyle" android:text="D" />
+                <TextView android:id="@+id/key_E" style="@style/TvKeyStyle" android:text="E" />
+                <TextView android:id="@+id/key_F" style="@style/TvKeyStyle" android:text="F" />
+            </LinearLayout>
+
+            <!-- Row 2: G H I J K L -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:layout_marginBottom="4dp"
+                android:orientation="horizontal">
+
+                <TextView android:id="@+id/key_G" style="@style/TvKeyStyle" android:text="G" />
+                <TextView android:id="@+id/key_H" style="@style/TvKeyStyle" android:text="H" />
+                <TextView android:id="@+id/key_I" style="@style/TvKeyStyle" android:text="I" />
+                <TextView android:id="@+id/key_J" style="@style/TvKeyStyle" android:text="J" />
+                <TextView android:id="@+id/key_K" style="@style/TvKeyStyle" android:text="K" />
+                <TextView android:id="@+id/key_L" style="@style/TvKeyStyle" android:text="L" />
+            </LinearLayout>
+
+            <!-- Row 3: M N O P Q R -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:layout_marginBottom="4dp"
+                android:orientation="horizontal">
+
+                <TextView android:id="@+id/key_M" style="@style/TvKeyStyle" android:text="M" />
+                <TextView android:id="@+id/key_N" style="@style/TvKeyStyle" android:text="N" />
+                <TextView android:id="@+id/key_O" style="@style/TvKeyStyle" android:text="O" />
+                <TextView android:id="@+id/key_P" style="@style/TvKeyStyle" android:text="P" />
+                <TextView android:id="@+id/key_Q" style="@style/TvKeyStyle" android:text="Q" />
+                <TextView android:id="@+id/key_R" style="@style/TvKeyStyle" android:text="R" />
+            </LinearLayout>
+
+            <!-- Row 4: S T U V W X -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:layout_marginBottom="4dp"
+                android:orientation="horizontal">
+
+                <TextView android:id="@+id/key_S" style="@style/TvKeyStyle" android:text="S" />
+                <TextView android:id="@+id/key_T" style="@style/TvKeyStyle" android:text="T" />
+                <TextView android:id="@+id/key_U" style="@style/TvKeyStyle" android:text="U" />
+                <TextView android:id="@+id/key_V" style="@style/TvKeyStyle" android:text="V" />
+                <TextView android:id="@+id/key_W" style="@style/TvKeyStyle" android:text="W" />
+                <TextView android:id="@+id/key_X" style="@style/TvKeyStyle" android:text="X" />
+            </LinearLayout>
+
+            <!-- Row 5: Y Z 1 2 3 4 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:layout_marginBottom="4dp"
+                android:orientation="horizontal">
+
+                <TextView android:id="@+id/key_Y" style="@style/TvKeyStyle" android:text="Y" />
+                <TextView android:id="@+id/key_Z" style="@style/TvKeyStyle" android:text="Z" />
+                <TextView android:id="@+id/key_1" style="@style/TvKeyStyle" android:text="1" />
+                <TextView android:id="@+id/key_2" style="@style/TvKeyStyle" android:text="2" />
+                <TextView android:id="@+id/key_3" style="@style/TvKeyStyle" android:text="3" />
+                <TextView android:id="@+id/key_4" style="@style/TvKeyStyle" android:text="4" />
+            </LinearLayout>
+
+            <!-- Row 6: 5 6 7 8 9 0 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:layout_marginBottom="4dp"
+                android:orientation="horizontal">
+
+                <TextView android:id="@+id/key_5" style="@style/TvKeyStyle" android:text="5" />
+                <TextView android:id="@+id/key_6" style="@style/TvKeyStyle" android:text="6" />
+                <TextView android:id="@+id/key_7" style="@style/TvKeyStyle" android:text="7" />
+                <TextView android:id="@+id/key_8" style="@style/TvKeyStyle" android:text="8" />
+                <TextView android:id="@+id/key_9" style="@style/TvKeyStyle" android:text="9" />
+                <TextView android:id="@+id/key_0" style="@style/TvKeyStyle" android:text="0" />
+            </LinearLayout>
+
+            <!-- Row 7: Action Keys (Space, Backspace, Clear) -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/key_space"
+                    style="@style/TvKeyActionStyle"
+                    android:layout_weight="1.2"
+                    android:text="␣ Cách" />
+
+                <TextView
+                    android:id="@+id/key_backspace"
+                    style="@style/TvKeyActionStyle"
+                    android:layout_weight="1.0"
+                    android:text="⌫ Xóa" />
+
+                <TextView
+                    android:id="@+id/key_clear"
+                    style="@style/TvKeyActionStyle"
+                    android:layout_weight="1.0"
+                    android:text="🗑 Xóa hết" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Right: Suggestions + Search Results -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_marginStart="14dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <!-- Suggestion / History Chips Bar -->
+            <HorizontalScrollView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:overScrollMode="never"
+                android:scrollbars="none">
+
+                <LinearLayout
+                    android:id="@+id/layoutSuggestions"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
+
+            <!-- Results List -->
+            <FrameLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1">
+
+                <androidx.recyclerview.widget.RecyclerView
+                    android:id="@+id/rvSearchResults"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:clipToPadding="false"
+                    android:overScrollMode="never"
+                    android:paddingBottom="12dp" />
+
+                <!-- Loading Spinner -->
+                <LinearLayout
+                    android:id="@+id/layoutSearchLoading"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center"
+                    android:gravity="center"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <ProgressBar
+                        android:id="@+id/pbSearchLoading"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
+                        android:indeterminate="true" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:text="Đang tìm kiếm video..."
+                        android:textColor="@color/text_gray"
+                        android:textSize="14sp" />
+                </LinearLayout>
+
+                <!-- Empty Placeholder -->
+                <TextView
+                    android:id="@+id/tvEmptySearch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center"
+                    android:gravity="center"
+                    android:lineSpacingExtra="4dp"
+                    android:text="🔍 Chọn các chữ cái trên bàn phím ảo bên trái bằng Remote\nhoặc chọn gợi ý để tìm kiếm video YouTube TV nhanh chóng"
+                    android:textColor="@color/text_dim"
+                    android:textSize="14sp" />
+            </FrameLayout>
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

@@ -1,0 +1,5 @@
+-keep class com.youtubetv.lite44.** { *; }
+-keep class androidx.appcompat.app.** { *; }
+-keep class androidx.fragment.app.** { *; }
+-keep class androidx.lifecycle.** { *; }
+-keep class androidx.recyclerview.widget.** { *; }

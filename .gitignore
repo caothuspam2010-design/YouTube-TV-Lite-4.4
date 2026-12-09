@@ -1,0 +1,25 @@
+# Gradle / Android build artifacts
+.gradle/
+build/
+app/build/
+captures/
+local.properties
+*.apk
+*.apk.idsig
+*.ap_
+*.aab
+*.dex
+
+# IDE & OS files
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Local audit dumps, scratch & backups
+.superpowers/
+error_backups/
+Checkloi_*.txt
+Youtube44_source.txt
+check_all_in_one.bat
