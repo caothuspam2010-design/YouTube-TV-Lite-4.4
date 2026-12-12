@@ -1271,6 +1271,7 @@ public class PlayerActivity extends AppCompatActivity {
         trackSelector = new DefaultTrackSelector(this);
         trackSelector.setParameters(
                 trackSelector.buildUponParameters()
+                        .clearViewportSizeConstraints()
                         .setPreferredVideoMimeType(MimeTypes.VIDEO_H264)
                         .setAllowVideoMixedMimeTypeAdaptiveness(false)
                         .setAllowVideoNonSeamlessAdaptiveness(true)
@@ -1316,9 +1317,9 @@ public class PlayerActivity extends AppCompatActivity {
         }
 
         if (dataSourceFactory == null) {
-            // Initialize BandwidthMeter
+            // Initialize BandwidthMeter (8 Mbps initial estimate so 1080p HLS ~4.8 Mbps isn't capped to 720p at startup)
             bandwidthMeter = new DefaultBandwidthMeter.Builder(this)
-                    .setInitialBitrateEstimate(4000000)
+                    .setInitialBitrateEstimate(8000000)
                     .build();
 
             // Base HttpDataSource with Conscrypt TLS 1.3/1.2 (KitKat API 19), keep-alive and connection pool
@@ -2140,10 +2141,30 @@ public class PlayerActivity extends AppCompatActivity {
             return;
         }
         Format videoFormat = player != null ? player.getVideoFormat() : null;
-        int expectedHeight = YouTubeApi.extractResolutionHeight(requestedQualityForCurrentVideo);
-        if (expectedHeight > 0 && videoFormat != null && videoFormat.width > 0 && videoFormat.height > 0) {
+        if (videoFormat != null && videoFormat.width > 0 && videoFormat.height > 0) {
+            if (shouldBypassHlsForLowResolution(
+                    activeOpt,
+                    activeHlsManifestUrl,
+                    requestedQualityForCurrentVideo,
+                    forceBypassHlsForCurrentOption,
+                    videoFormat.width,
+                    videoFormat.height)) {
+                forceBypassHlsForCurrentOption = true;
+                final long resumePosMs = player != null ? Math.max(0L, player.getCurrentPosition()) : 0L;
+                final int gen = ++decoderAttemptGeneration;
+                Log.w(TAG, "HLS picked lower track " + videoFormat.width + "x" + videoFormat.height
+                        + " for requested " + requestedQualityForCurrentVideo
+                        + "; bypassing HLS to exact single-track DASH at " + resumePosMs + "ms");
+                handler.post(() -> {
+                    if (!isFinishing() && !isDestroyed() && player != null && gen == decoderAttemptGeneration) {
+                        playCurrentOption(resumePosMs);
+                    }
+                });
+                return;
+            }
+            int expectedShortSide = computeExpectedRenderedShortSide(requestedQualityForCurrentVideo, activeOpt);
             int renderedShortSide = Math.min(videoFormat.width, videoFormat.height);
-            if (renderedShortSide + 40 < expectedHeight) {
+            if (expectedShortSide > 0 && renderedShortSide + 40 < expectedShortSide) {
                 qualityMismatchLoggedForCurrentSelection = true;
                 AppErrorLogger.getInstance(this).recordQualityIssue(
                         "Độ phân giải phát thực tế thấp hơn mức chọn",
@@ -2332,6 +2353,10 @@ public class PlayerActivity extends AppCompatActivity {
                             }
                             String rawPreferred = prefs.getString(KEY_PREFERRED_QUALITY, "AUTO");
                             requestedQualityForCurrentVideo = rawPreferred != null ? rawPreferred.trim() : "AUTO";
+                            if (!"AUTO".equalsIgnoreCase(requestedQualityForCurrentVideo)
+                                    && !requestedQualityForCurrentVideo.isEmpty()) {
+                                isAutoAbrEnabled = false;
+                            }
                             qualityMismatchLoggedForCurrentSelection = false;
                             String preferred = requestedQualityForCurrentVideo.toLowerCase(Locale.getDefault());
 
@@ -2515,48 +2540,162 @@ public class PlayerActivity extends AppCompatActivity {
         }
     }
 
+    public static final class VideoTrackConstraints {
+        public final int minWidth;
+        public final int minHeight;
+        public final int maxWidth;
+        public final int maxHeight;
+        public final int maxFrameRate;
+        public final boolean forceHighestSupportedBitrate;
+
+        public VideoTrackConstraints(
+                int minWidth,
+                int minHeight,
+                int maxWidth,
+                int maxHeight,
+                int maxFrameRate,
+                boolean forceHighestSupportedBitrate) {
+            this.minWidth = minWidth;
+            this.minHeight = minHeight;
+            this.maxWidth = maxWidth;
+            this.maxHeight = maxHeight;
+            this.maxFrameRate = maxFrameRate;
+            this.forceHighestSupportedBitrate = forceHighestSupportedBitrate;
+        }
+    }
+
+    public static boolean isExplicitResolutionLocked(String requestedQuality, boolean isAutoAbrEnabled) {
+        if (!isAutoAbrEnabled) {
+            return true;
+        }
+        return requestedQuality != null
+                && !requestedQuality.trim().isEmpty()
+                && !"AUTO".equalsIgnoreCase(requestedQuality.trim());
+    }
+
+    public static int computeExpectedRenderedShortSide(String requestedQuality, StreamOption activeOpt) {
+        if (requestedQuality == null || requestedQuality.trim().isEmpty()
+                || "AUTO".equalsIgnoreCase(requestedQuality.trim())) {
+            return 0;
+        }
+        int reqHeight = YouTubeApi.extractResolutionHeight(requestedQuality);
+        if (reqHeight <= 0) {
+            return 0;
+        }
+        if (activeOpt != null && activeOpt.getWidth() > 0 && activeOpt.getHeight() > 0) {
+            int optLabelHeight = YouTubeApi.extractResolutionHeight(activeOpt.getQualityLabel());
+            if (optLabelHeight == reqHeight) {
+                return Math.min(activeOpt.getWidth(), activeOpt.getHeight());
+            }
+        }
+        return reqHeight;
+    }
+
+    public static boolean shouldBypassHlsForLowResolution(
+            StreamOption activeOpt,
+            String fallbackHlsUrl,
+            String requestedQuality,
+            boolean forceBypassHls,
+            int renderedWidth,
+            int renderedHeight) {
+        if (activeOpt == null || activeOpt.isLive() || forceBypassHls) {
+            return false;
+        }
+        if (activeOpt.getItag() == 18 || activeOpt.getItag() == 36) {
+            return false;
+        }
+        if (renderedWidth <= 0 || renderedHeight <= 0) {
+            return false;
+        }
+        boolean hasHls = (activeOpt.getHlsUrl() != null && !activeOpt.getHlsUrl().trim().isEmpty())
+                || (fallbackHlsUrl != null && !fallbackHlsUrl.trim().isEmpty());
+        if (!hasHls) {
+            return false;
+        }
+        boolean hasAdaptiveDashFallback = !activeOpt.isProgressive()
+                && activeOpt.getVideoUrl() != null && !activeOpt.getVideoUrl().trim().isEmpty()
+                && !activeOpt.getVideoUrl().contains(".m3u8")
+                && activeOpt.getAudioUrl() != null && !activeOpt.getAudioUrl().trim().isEmpty();
+        if (!hasAdaptiveDashFallback) {
+            return false;
+        }
+        int expectedShortSide = computeExpectedRenderedShortSide(requestedQuality, activeOpt);
+        if (expectedShortSide <= 0) {
+            return false;
+        }
+        int renderedShortSide = Math.min(renderedWidth, renderedHeight);
+        return renderedShortSide + 40 < expectedShortSide;
+    }
+
+    public static VideoTrackConstraints computeVideoTrackConstraints(
+            StreamOption option,
+            String requestedQuality,
+            boolean isAutoAbrEnabled,
+            boolean isKitKatApi) {
+        if (option == null || option.isLive()) {
+            return new VideoTrackConstraints(
+                    0,
+                    0,
+                    Integer.MAX_VALUE,
+                    Integer.MAX_VALUE,
+                    isKitKatApi ? 30 : Integer.MAX_VALUE,
+                    false);
+        }
+
+        int optW = option.getWidth();
+        int optH = option.getHeight();
+        int targetH = optH > 0 ? optH : YouTubeApi.extractResolutionHeight(option.getQualityLabel());
+        int targetW = optW > 0 ? optW : (targetH > 0 ? (int) Math.round(targetH * 16.0 / 9.0) : 0);
+
+        boolean pinExact = isExplicitResolutionLocked(requestedQuality, isAutoAbrEnabled);
+        int maxW = Integer.MAX_VALUE;
+        int maxH = Integer.MAX_VALUE;
+        int minW = 0;
+        int minH = 0;
+
+        if (targetH > 0) {
+            int aspectW = (int) Math.round(targetH * 16.0 / 9.0);
+            maxW = Math.max(Math.max(targetW, targetH), aspectW) + 32;
+            maxH = targetH + 32;
+            if (pinExact) {
+                minH = Math.max(0, targetH - 40);
+            }
+        }
+
+        int maxFps = Integer.MAX_VALUE;
+        if (isKitKatApi) {
+            boolean optionHighFps = YouTubeApi.isHighFrameRateStream(
+                    option.getItag(), option.getQualityLabel(), 0);
+            if (!optionHighFps) {
+                maxFps = 30;
+            }
+        }
+
+        return new VideoTrackConstraints(minW, minH, maxW, maxH, maxFps, pinExact);
+    }
+
     private void applyTrackSelectionForQuality(StreamOption option) {
         if (trackSelector == null) {
             return;
         }
+        VideoTrackConstraints c = computeVideoTrackConstraints(
+                option,
+                requestedQualityForCurrentVideo,
+                isAutoAbrEnabled,
+                KitKatRenderersFactory.isKitKatApi());
+
         DefaultTrackSelector.ParametersBuilder builder = trackSelector.buildUponParameters()
+                .clearViewportSizeConstraints()
+                .clearVideoSizeConstraints()
+                .setMinVideoSize(c.minWidth, c.minHeight)
+                .setMaxVideoSize(c.maxWidth, c.maxHeight)
+                .setMaxVideoFrameRate(c.maxFrameRate)
+                .setForceHighestSupportedBitrate(c.forceHighestSupportedBitrate)
                 .setPreferredVideoMimeType(MimeTypes.VIDEO_H264)
                 .setAllowVideoMixedMimeTypeAdaptiveness(false)
                 .setAllowVideoNonSeamlessAdaptiveness(true)
                 .setExceedVideoConstraintsIfNecessary(true)
                 .setExceedRendererCapabilitiesIfNecessary(true);
-
-        if (option != null && !option.isLive()) {
-            int h = option.getHeight();
-            int w = option.getWidth();
-            if (h <= 0) {
-                h = YouTubeApi.extractResolutionHeight(option.getQualityLabel());
-            }
-            if (w <= 0 && h > 0) {
-                w = (int) Math.round(h * 16.0 / 9.0);
-            }
-
-            if (h > 0) {
-                // Dùng max(w, h) cho cạnh lớn để không loại nhầm video dọc hoặc tỉ lệ 21:9
-                int maxDim = Math.max(w, h);
-                builder.setMaxVideoSize(maxDim, h);
-            } else {
-                builder.clearVideoSizeConstraints();
-            }
-
-            // Khóa tối đa 30fps trên Android 4.4 KitKat để tránh sập chip giải mã OMX
-            if (KitKatRenderersFactory.isKitKatApi()) {
-                builder.setMaxVideoFrameRate(30);
-            }
-
-            // Nếu người dùng tự chọn cứng 480p/720p/1080p, ép chọn mức cao nhất trong trần đã đặt
-            builder.setForceHighestSupportedBitrate(!isAutoAbrEnabled);
-        } else {
-            builder.clearVideoSizeConstraints();
-            builder.clearViewportSizeConstraints();
-            builder.setMaxVideoFrameRate(KitKatRenderersFactory.isKitKatApi() ? 30 : Integer.MAX_VALUE);
-            builder.setForceHighestSupportedBitrate(false);
-        }
         trackSelector.setParameters(builder);
     }
 
@@ -2564,7 +2703,9 @@ public class PlayerActivity extends AppCompatActivity {
         if (trackSelector != null) {
             trackSelector.setParameters(
                     trackSelector.buildUponParameters()
+                            .clearViewportSizeConstraints()
                             .clearVideoSizeConstraints()
+                            .setMinVideoSize(0, 0)
                             .setMaxVideoFrameRate(Integer.MAX_VALUE)
                             .setForceHighestSupportedBitrate(false));
         }
@@ -2606,10 +2747,10 @@ public class PlayerActivity extends AppCompatActivity {
             // 1. Thử HLS master playlist trước (trừ itag 18 / 36)
             if (hasHls && !forceBypassHlsForCurrentOption && (option.getItag() != 18 && option.getItag() != 36)) {
                 try {
+                    applyTrackSelectionForQuality(option);
                     baseSource = new HlsMediaSource.Factory(dataSourceFactory)
                             .setAllowChunklessPreparation(false)
                             .createMediaSource(MediaItem.fromUri(Uri.parse(hlsUrl)));
-                    applyTrackSelectionForQuality(option);
                     Log.d(TAG, "Built HlsMediaSource for " + option.getFormatDesc());
                 } catch (Throwable t) {
                     Log.w(TAG, "Failed to build HlsMediaSource for " + option.getFormatDesc()

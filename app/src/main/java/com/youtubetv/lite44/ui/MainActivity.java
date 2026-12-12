@@ -61,6 +61,7 @@ public class MainActivity extends AppCompatActivity implements
     private static final String PREFS_NAME = "youtube_tv_lite_prefs";
     private static final String KEY_LAST_REFRESH_DATE = "last_refresh_date";
     private static final String KEY_PREFERRED_QUALITY = "pref_quality";
+    private static final String KEY_AUTO_ABR = "pref_auto_abr";
     private static final String KEY_PREFERRED_CODEC = "pref_codec";
     private static final String KEY_AUTOPLAY = "pref_autoplay";
     public static final String KEY_ULTRA_LITE = "pref_ultra_lite";
@@ -1460,7 +1461,12 @@ public class MainActivity extends AppCompatActivity implements
         showManagedDialog(new AlertDialog.Builder(this, R.style.DarkAlertDialog)
                 .setTitle("📺 Chọn độ phân giải mặc định")
                 .setItems(qualities, (dialog, which) -> {
-                    prefs.edit().putString(KEY_PREFERRED_QUALITY, qualityValues[which]).apply();
+                    String chosenQuality = qualityValues[which];
+                    boolean autoAbr = "AUTO".equalsIgnoreCase(chosenQuality);
+                    prefs.edit()
+                            .putString(KEY_PREFERRED_QUALITY, chosenQuality)
+                            .putBoolean(KEY_AUTO_ABR, autoAbr)
+                            .apply();
                     Toast.makeText(this, "Đã lưu độ phân giải: " + qualities[which], Toast.LENGTH_SHORT).show();
                 })
                 .create());

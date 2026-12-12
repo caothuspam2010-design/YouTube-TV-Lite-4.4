@@ -1,6 +1,6 @@
 {
-  "versionCode": 61,
-  "versionName": "2.1.10",
-  "apkUrl": "https://github.com/caothuspam2010-design/YouTube-TV-Lite-4.4/releases/download/v2.1.10/YouTube_TV_Lite_v2.1.10.apk",
-  "changelog": "- Sửa triệt để lỗi HTTP 403 dừng ở phút 01:00 trên ANDROID_VR 1.65.10 và IOS khi xem video thường và video trẻ em (Made for Kids)\n- Tích hợp luồng IOS_PRODUCER (0.147.945 - H.264/AAC tương thích hoàn hảo Android 4.4 KitKat, hỗ trợ cả video trẻ em, video dài và Live HLS không bị cắt 60 giây)\n- Nâng cấp VISIONOS lên 1.02 và hạ ANDROID_VR về 1.62.27 ổn định (chuỗi ưu tiên: IOS_PRODUCER -> VISIONOS -> ANDROID_VR -> IOS)\n- Đồng bộ động User-Agent theo client đang phát cho HLS/DASH, bỏ qua các client đã báo không khả dụng khi phục hồi 403 và loại bỏ các máy chủ Piped đã chết (HTTP 410/525)\n- Làm gọn phần tóm tắt trong Nhật ký lỗi để không lặp lại chuỗi chẩn đoán dài"
+  "versionCode": 62,
+  "versionName": "2.1.11",
+  "apkUrl": "https://github.com/caothuspam2010-design/YouTube-TV-Lite-4.4/releases/download/v2.1.11/YouTube_TV_Lite_v2.1.11.apk",
+  "changelog": "- Sửa triệt để lỗi chọn 1080p nhưng ExoPlayer phát 720p (1280x720) trên TV/màn hình HD bằng cách xóa giới hạn viewport mặc định cho VOD, khóa đồng thời min/max độ phân giải và bật ưu tiên bitrate cao nhất khi chọn cứng chất lượng\n- Đồng bộ cờ Tự động ABR (pref_auto_abr) khi chọn độ phân giải mặc định trong Cài đặt và nâng ước lượng băng thông khởi tạo lên 8 Mbps để không tự kẹp dưới 1080p lúc mở video\n- Bổ sung cơ chế tự động chuyển từ HLS sang DASH đơn luồng đúng độ phân giải (ví dụ 1920x1080 itag 137) nếu playlist HLS vẫn chọn track nhỏ hơn mức yêu cầu, đồng thời hỗ trợ chính xác video 21:9 và video dọc 9:16"
 }

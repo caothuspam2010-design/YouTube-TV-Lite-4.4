@@ -1098,4 +1098,88 @@ public class NetworkAndParserRegressionTest {
         Assert.assertEquals((byte) 'R', buf[0]);
         Assert.assertEquals(4, openCount[0]);
     }
+
+    @Test
+    public void testPlayerActivity_Explicit1080pConstraintsAndHlsMismatchBypass() {
+        // 1. Stale isAutoAbrEnabled=true with explicit requestedQuality="1080p" (e.g. from MainActivity Settings)
+        //    must still lock resolution and force highest supported bitrate.
+        Assert.assertTrue(PlayerActivity.isExplicitResolutionLocked("1080p", true));
+        Assert.assertTrue(PlayerActivity.isExplicitResolutionLocked("AUTO", false));
+        Assert.assertFalse(PlayerActivity.isExplicitResolutionLocked("AUTO", true));
+
+        StreamOption fhd1080 = new StreamOption(
+                "1080p", "https://rr1.googlevideo.com/videoplayback?itag=137&c=IOS_PRODUCER",
+                "https://rr1.googlevideo.com/videoplayback?itag=140&c=IOS_PRODUCER", false, 137, "1080p FHD",
+                "video/mp4", 4700000, 1920, 1080, "0-739", "740-1500",
+                "audio/mp4", 128000, "0-600", "601-1200", 140, 300.0, "H.264", false,
+                "https://manifest.googlevideo.com/api/manifest/hls_variant/test/file/index.m3u8");
+
+        PlayerActivity.VideoTrackConstraints c1080KitKat =
+                PlayerActivity.computeVideoTrackConstraints(fhd1080, "1080p", true, true);
+        Assert.assertEquals(0, c1080KitKat.minWidth);
+        Assert.assertEquals(1040, c1080KitKat.minHeight);
+        Assert.assertEquals(1952, c1080KitKat.maxWidth);
+        Assert.assertEquals(1112, c1080KitKat.maxHeight);
+        Assert.assertEquals(30, c1080KitKat.maxFrameRate);
+        Assert.assertTrue(c1080KitKat.forceHighestSupportedBitrate);
+
+        // 2. Explicit 1080p60 on KitKat must not artificially clamp maxFrameRate to 30fps
+        StreamOption fhd1080p60 = new StreamOption(
+                "1080p60", "https://rr1.googlevideo.com/videoplayback?itag=299&c=IOS_PRODUCER",
+                "https://rr1.googlevideo.com/videoplayback?itag=140&c=IOS_PRODUCER", false, 299, "1080p60 FHD",
+                "video/mp4", 6000000, 1920, 1080, "0-739", "740-1500",
+                "audio/mp4", 128000, "0-600", "601-1200", 140, 300.0, "H.264", false,
+                "https://manifest.googlevideo.com/api/manifest/hls_variant/test/file/index.m3u8");
+        PlayerActivity.VideoTrackConstraints c1080p60 =
+                PlayerActivity.computeVideoTrackConstraints(fhd1080p60, "1080p", false, true);
+        Assert.assertEquals(Integer.MAX_VALUE, c1080p60.maxFrameRate);
+        Assert.assertEquals(1040, c1080p60.minHeight);
+
+        // 3. AUTO mode keeps minHeight=0 and forceHighestSupportedBitrate=false so ABR stays smooth
+        PlayerActivity.VideoTrackConstraints cAuto =
+                PlayerActivity.computeVideoTrackConstraints(fhd1080, "AUTO", true, true);
+        Assert.assertEquals(0, cAuto.minHeight);
+        Assert.assertFalse(cAuto.forceHighestSupportedBitrate);
+
+        // 4. 21:9 cinemascope 1080p (1920x800) uses actual height 800 so it is not falsely rejected/flagged
+        StreamOption cinema1080 = new StreamOption(
+                "1080p", "https://rr1.googlevideo.com/videoplayback?itag=137&c=IOS_PRODUCER",
+                "https://rr1.googlevideo.com/videoplayback?itag=140&c=IOS_PRODUCER", false, 137, "1080p FHD",
+                "video/mp4", 3500000, 1920, 800, "0-739", "740-1500",
+                "audio/mp4", 128000, "0-600", "601-1200", 140, 300.0, "H.264", false,
+                "https://manifest.googlevideo.com/api/manifest/hls_variant/test/file/index.m3u8");
+        PlayerActivity.VideoTrackConstraints cCinema =
+                PlayerActivity.computeVideoTrackConstraints(cinema1080, "1080p", false, true);
+        Assert.assertEquals(760, cCinema.minHeight);
+        Assert.assertEquals(832, cCinema.maxHeight);
+        Assert.assertEquals(800, PlayerActivity.computeExpectedRenderedShortSide("1080p", cinema1080));
+        Assert.assertFalse(PlayerActivity.shouldBypassHlsForLowResolution(cinema1080, null, "1080p", false, 1920, 800));
+
+        // 5. HLS->DASH bypass triggers ONLY when HLS is active and selects a smaller track (e.g. 1280x720 for 1080p),
+        //    and stops once forceBypassHls=true or when stream has no HLS URL (already DASH).
+        Assert.assertTrue(PlayerActivity.shouldBypassHlsForLowResolution(fhd1080, null, "1080p", false, 1280, 720));
+        Assert.assertFalse(PlayerActivity.shouldBypassHlsForLowResolution(fhd1080, null, "1080p", true, 1280, 720));
+        Assert.assertFalse(PlayerActivity.shouldBypassHlsForLowResolution(fhd1080, null, "1080p", false, 1920, 1080));
+        Assert.assertFalse(PlayerActivity.shouldBypassHlsForLowResolution(fhd1080, null, "AUTO", false, 1280, 720));
+
+        StreamOption dashOnly1080 = new StreamOption(
+                "1080p", "https://rr1.googlevideo.com/videoplayback?itag=137&c=IOS_PRODUCER",
+                "https://rr1.googlevideo.com/videoplayback?itag=140&c=IOS_PRODUCER", false, 137, "1080p FHD",
+                "video/mp4", 4700000, 1920, 1080, "0-739", "740-1500",
+                "audio/mp4", 128000, "0-600", "601-1200", 140, 300.0, "H.264", false, null);
+        Assert.assertFalse(PlayerActivity.shouldBypassHlsForLowResolution(dashOnly1080, null, "1080p", false, 1280, 720));
+        Assert.assertTrue(PlayerActivity.shouldBypassHlsForLowResolution(
+                dashOnly1080, "https://manifest.googlevideo.com/vod.m3u8", "1080p", false, 1280, 720));
+
+        // 6. Vertical 9:16 1080p Short (1080x1920) checks short side = 1080 correctly
+        StreamOption short1080 = new StreamOption(
+                "1080p", "https://rr1.googlevideo.com/videoplayback?itag=137&c=IOS_PRODUCER",
+                "https://rr1.googlevideo.com/videoplayback?itag=140&c=IOS_PRODUCER", false, 137, "1080p FHD",
+                "video/mp4", 4000000, 1080, 1920, "0-739", "740-1500",
+                "audio/mp4", 128000, "0-600", "601-1200", 140, 45.0, "H.264", false,
+                "https://manifest.googlevideo.com/api/manifest/hls_variant/test/file/index.m3u8");
+        Assert.assertEquals(1080, PlayerActivity.computeExpectedRenderedShortSide("1080p", short1080));
+        Assert.assertTrue(PlayerActivity.shouldBypassHlsForLowResolution(short1080, null, "1080p", false, 720, 1280));
+        Assert.assertFalse(PlayerActivity.shouldBypassHlsForLowResolution(short1080, null, "1080p", false, 1080, 1920));
+    }
 }
