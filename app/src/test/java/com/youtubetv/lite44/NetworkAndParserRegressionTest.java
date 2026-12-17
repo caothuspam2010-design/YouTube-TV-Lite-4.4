@@ -1182,4 +1182,69 @@ public class NetworkAndParserRegressionTest {
         Assert.assertTrue(PlayerActivity.shouldBypassHlsForLowResolution(short1080, null, "1080p", false, 720, 1280));
         Assert.assertFalse(PlayerActivity.shouldBypassHlsForLowResolution(short1080, null, "1080p", false, 1080, 1920));
     }
+
+    @Test
+    public void testSabrOnlyPrimaryRejectedAndFallsBackToAndroidAndPreservesPipedTrace() {
+        // 1. SABR-only response (status=OK, adaptiveFormats present with NO url / cipher / hlsManifestUrl)
+        //    must NOT be considered playable!
+        JsonObject sabrOnlyIos = new JsonObject();
+        JsonObject ps = new JsonObject();
+        ps.addProperty("status", "OK");
+        sabrOnlyIos.add("playabilityStatus", ps);
+        JsonObject sd = new JsonObject();
+        sd.addProperty("serverAbrStreamingUrl", "https://rr1.googlevideo.com/videoplayback?sabr=1");
+        JsonArray sabrFormats = new JsonArray();
+        JsonObject sabrFmt = new JsonObject();
+        sabrFmt.addProperty("itag", 299);
+        sabrFmt.addProperty("mimeType", "video/mp4; codecs=\"avc1.64002a\"");
+        sabrFmt.addProperty("qualityLabel", "1080p60");
+        sabrFormats.add(sabrFmt);
+        sd.add("adaptiveFormats", sabrFormats);
+        sabrOnlyIos.add("streamingData", sd);
+
+        Assert.assertFalse("SABR-only JSON with zero direct/cipher/HLS URLs must not be playable",
+                YouTubeApi.isPlayablePlayerJson(sabrOnlyIos));
+        Assert.assertTrue("SABR-only reason should clearly identify missing URLs",
+                YouTubeApi.extractPlayabilityReason(sabrOnlyIos, "fallback").contains("SABR"));
+
+        // 2. When primary is SABR-only, parsePlayerResponses must fall back cleanly to ANDROID companion
+        JsonObject androidCompanion = buildAndroidCompanionFixture();
+        YouTubeApi.StreamListResult resFromSabr = YouTubeApi.parsePlayerResponses(
+                sabrOnlyIos, androidCompanion, "IOS", "IOS(sabr)", false);
+        Assert.assertNotNull("Must fall back to playable ANDROID companion when primary is SABR-only", resFromSabr);
+        Assert.assertNotNull(findByLabel(resFromSabr.options, "480p"));
+        Assert.assertNotNull(findByLabel(resFromSabr.options, "360p"));
+
+        // 3. When primary has only incompatible VP9 URLs (passes isPlayablePlayerJson but yields 0 H.264 options),
+        //    parsePlayerResponses must still fall back to ANDROID companion instead of returning null.
+        JsonObject vp9OnlyPrimary = new JsonObject();
+        vp9OnlyPrimary.add("playabilityStatus", ps);
+        JsonObject vp9Sd = new JsonObject();
+        JsonArray vp9Af = new JsonArray();
+        JsonObject vp9Fmt = new JsonObject();
+        vp9Fmt.addProperty("itag", 248);
+        vp9Fmt.addProperty("mimeType", "video/webm; codecs=\"vp9\"");
+        vp9Fmt.addProperty("qualityLabel", "1080p");
+        vp9Fmt.addProperty("url", "https://rr1.googlevideo.com/videoplayback?itag=248&c=IOS");
+        vp9Af.add(vp9Fmt);
+        vp9Sd.add("adaptiveFormats", vp9Af);
+        vp9OnlyPrimary.add("streamingData", vp9Sd);
+
+        Assert.assertTrue(YouTubeApi.isPlayablePlayerJson(vp9OnlyPrimary));
+        YouTubeApi.StreamListResult resFromVp9 = YouTubeApi.parsePlayerResponses(
+                vp9OnlyPrimary, androidCompanion, "IOS", "IOS(ok)", false);
+        Assert.assertNotNull("Must fall back to ANDROID companion when primary parses to 0 H.264 streams", resFromVp9);
+        Assert.assertEquals("ANDROID", resFromVp9.sourceClient);
+        Assert.assertNotNull(findByLabel(resFromVp9.options, "480p"));
+
+        // 4. Piped fallback error formatting preserves original YouTube client trace
+        Assert.assertEquals("IOS_PRODUCER(err:timeout) -> VISIONOS(UNPLAYABLE) | Piped HTTP 500",
+                YouTubeApi.formatPipedFallbackError(
+                        "IOS_PRODUCER(err:timeout) -> VISIONOS(UNPLAYABLE)",
+                        "Piped HTTP 500"));
+        Assert.assertEquals("Piped HTTP 500",
+                YouTubeApi.formatPipedFallbackError("", "Piped HTTP 500"));
+        Assert.assertEquals("IOS_PRODUCER(err:timeout)",
+                YouTubeApi.formatPipedFallbackError("IOS_PRODUCER(err:timeout)", ""));
+    }
 }

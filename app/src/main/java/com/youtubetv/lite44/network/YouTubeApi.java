@@ -84,9 +84,9 @@ public class YouTubeApi {
             "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
 
     public static final String IOS_CLIENT_NAME = "IOS";
-    public static final String IOS_CLIENT_VERSION = "21.26.4";
+    public static final String IOS_CLIENT_VERSION = "20.10.4";
     public static final String IOS_USER_AGENT =
-            "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+            "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
 
     public static final String TVHTML5_CLIENT_NAME = "TVHTML5";
     public static final String TVHTML5_CLIENT_VERSION = "7.20260707.07.00";
@@ -139,7 +139,7 @@ public class YouTubeApi {
 
     private static final String CPN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
-    private static final long PRIMARY_CLIENT_TIMEOUT_MS = 8000L;
+    private static final long PRIMARY_CLIENT_TIMEOUT_MS = 12000L;
     private static final long COMPANION_ANDROID_GRACE_MS = 800L;
 
     public static final String DEFAULT_VISIONOS_VISITOR_DATA = "CgtBSmd3bWc2Y2tGNCirydvXBjIKCgJWThIEGgAgUWKrAgqoAkN0c0JDQVVTalFFQkRCNlBESzd2SFlnblNxT2w3SFo1MlNGQjM2d2FkTDZBeXd2YVdVdTNJam5xMmFaNlk2b1lZZHBjZ0FoN1ozeEZqSlZLc295LXEyTzZYdVQ5ZFFZY0QtOEJGREFrZEJmWFlzWUpiOU05SEdyazRDRUpUakVNN2Z6aHFNanUyNUNZUXhXYnJVTWNyNDdsWE9PbjV2WnFIY1JmN0h0OVpiVFk0c1AxTG9wY0tsd1lZa01faU41Tk1vbVhoVjBvQlRKRkFSeFk5V3BPbks3RVM0UG12cXR3dWh2S1pleE5HQWRNM0FrZ1p4WXQwc1VKYlFFUWNhcC1mdzBXTnFkU3I5bFRjQjFJclN5VmZoTDRPS3pGRFpQdkk3THRkbVlI";
@@ -981,15 +981,15 @@ public class YouTubeApi {
                     return;
                 }
 
-                String reason = extractPlayabilityReason(pJson, null);
-                if (reason == null) {
+                String reason = (pErr != null && !pErr.isEmpty()) ? pErr : extractPlayabilityReason(pJson, null);
+                if (reason == null || reason.isEmpty()) {
                     reason = extractPlayabilityReason(aJson, null);
                 }
-                if (reason == null) {
-                    reason = (pErr != null && !pErr.isEmpty()) ? pErr : aErr;
+                if (reason == null || reason.isEmpty()) {
+                    reason = aErr;
                 }
                 if (reason == null || reason.isEmpty()) {
-                    reason = "Không tìm thấy luồng phát hợp lệ";
+                    reason = (pTrace != null && !pTrace.isEmpty()) ? pTrace : "Không tìm thấy luồng phát hợp lệ";
                 }
                 fallbackToInvidious(videoId, callback, reason);
             });
@@ -1422,8 +1422,19 @@ public class YouTubeApi {
             }
 
             @Override
-            public void onError(String error) {
-                callback.onError(error);
+            public void onError(final String firstError) {
+                Log.w(TAG, "IOS_PRODUCER lỗi tạm thời (" + firstError + "), thử lại 1 lần...");
+                mainHandler.postDelayed(() -> executeIosProducerPlayerCall(videoId, null, new ApiCallback<JsonObject>() {
+                    @Override
+                    public void onSuccess(JsonObject retryResult) {
+                        callback.onSuccess(retryResult);
+                    }
+
+                    @Override
+                    public void onError(String retryError) {
+                        callback.onError(retryError != null && !retryError.isEmpty() ? retryError : firstError);
+                    }
+                }), 300L);
             }
         });
     }
@@ -1830,16 +1841,58 @@ public class YouTubeApi {
         return (el != null && el.isJsonArray()) ? el.getAsJsonArray() : null;
     }
 
-    private static boolean isPlayablePlayerJson(JsonObject json) {
-        if (json == null || optObject(json, "streamingData") == null) {
+    public static boolean isPlayablePlayerJson(JsonObject json) {
+        JsonObject sd = optObject(json, "streamingData");
+        if (json == null || sd == null) {
             return false;
         }
         JsonObject statusObj = optObject(json, "playabilityStatus");
         if (statusObj != null) {
             String status = optString(statusObj, "status", "");
-            return "OK".equalsIgnoreCase(status);
+            if (!"OK".equalsIgnoreCase(status)) {
+                return false;
+            }
         }
-        return true;
+        return hasUsableStreamInStreamingData(sd);
+    }
+
+    private static boolean hasUsableStreamInStreamingData(JsonObject sd) {
+        if (sd == null) {
+            return false;
+        }
+        String hls = optString(sd, "hlsManifestUrl", "");
+        if (hls != null && !hls.trim().isEmpty()) {
+            return true;
+        }
+        if (hasDirectOrCipherUrl(optArray(sd, "formats"))) {
+            return true;
+        }
+        return hasDirectOrCipherUrl(optArray(sd, "adaptiveFormats"));
+    }
+
+    private static boolean hasDirectOrCipherUrl(JsonArray formats) {
+        if (formats == null) {
+            return false;
+        }
+        for (JsonElement el : formats) {
+            if (el == null || !el.isJsonObject()) {
+                continue;
+            }
+            JsonObject f = el.getAsJsonObject();
+            String url = optString(f, "url", "");
+            if (url != null && !url.trim().isEmpty()) {
+                return true;
+            }
+            String sigCipher = optString(f, "signatureCipher", "");
+            if (sigCipher != null && !sigCipher.trim().isEmpty()) {
+                return true;
+            }
+            String cipher = optString(f, "cipher", "");
+            if (cipher != null && !cipher.trim().isEmpty()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isPermanentBlockStatus(JsonObject json) {
@@ -1862,13 +1915,17 @@ public class YouTubeApi {
         return "UNPLAYABLE".equalsIgnoreCase(status);
     }
 
-    private static String extractPlayabilityReason(JsonObject json, String fallback) {
+    public static String extractPlayabilityReason(JsonObject json, String fallback) {
         JsonObject statusObj = optObject(json, "playabilityStatus");
         if (statusObj != null) {
             String status = optString(statusObj, "status", "");
             if (!"OK".equalsIgnoreCase(status)) {
                 return optString(statusObj, "reason", "Video không hỗ trợ");
             }
+        }
+        JsonObject sd = optObject(json, "streamingData");
+        if (sd != null && !hasUsableStreamInStreamingData(sd)) {
+            return "SABR-only (không có URL phát)";
         }
         return fallback;
     }
@@ -1990,6 +2047,16 @@ public class YouTubeApi {
         if (primaryFormats != null) {
             parseProgressiveFormats(primaryFormats, qualityMap, qualityFpsMap, hlsManifestUrl, false);
         }
+        boolean primaryProducedStream = !qualityMap.isEmpty()
+                || (hlsManifestUrl != null && !hlsManifestUrl.isEmpty());
+        if (!primaryProducedStream && companion != null) {
+            String fallbackTrace = (clientTrace != null && !clientTrace.isEmpty())
+                    ? (clientTrace + " -> ANDROID(fallback)")
+                    : "ANDROID(fallback)";
+            return parsePlayerResponses(
+                    companion, null, "ANDROID", fallbackTrace, allowCachedHls, permanentlyFailedClients);
+        }
+
         JsonObject compSd = optObject(companion, "streamingData");
         JsonArray compFormats = optArray(compSd, "formats");
         if (compFormats != null) {
@@ -2393,14 +2460,26 @@ public class YouTubeApi {
             "https://api.piped.private.coffee/streams/"
     };
 
+    public static String formatPipedFallbackError(String originalError, String pipedError) {
+        String orig = originalError != null ? originalError.trim() : "";
+        String piped = pipedError != null ? pipedError.trim() : "";
+        if (orig.isEmpty()) {
+            return !piped.isEmpty() ? piped : "Không thể tải luồng phát";
+        }
+        if (piped.isEmpty() || orig.equals(piped)) {
+            return orig;
+        }
+        return orig + " | " + piped;
+    }
+
     public void getPipedHdStreams(final String videoId, final ApiCallback<StreamListResult> callback) {
-        fetchPipedStreamsAtIndex(videoId, 0, callback, "Không thể tải từ Piped Proxy");
+        fetchPipedStreamsAtIndex(videoId, 0, callback, "", "Không thể tải từ Piped Proxy");
     }
 
     private void fetchPipedStreamsAtIndex(final String videoId, final int index,
-            final ApiCallback<StreamListResult> callback, final String lastError) {
+            final ApiCallback<StreamListResult> callback, final String originalError, final String lastPipedError) {
         if (index >= PIPED_INSTANCES.length) {
-            postError(callback, lastError);
+            postError(callback, formatPipedFallbackError(originalError, lastPipedError));
             return;
         }
         Request request = new Request.Builder()
@@ -2414,14 +2493,16 @@ public class YouTubeApi {
         okHttpClient.newCall(request).enqueue(new Callback() {
             @Override
             public void onFailure(Call call, IOException e) {
-                fetchPipedStreamsAtIndex(videoId, index + 1, callback, e.getMessage());
+                fetchPipedStreamsAtIndex(videoId, index + 1, callback, originalError,
+                        "Piped lỗi mạng: " + e.getMessage());
             }
 
             @Override
             public void onResponse(Call call, Response response) throws IOException {
                 try {
                     if (!response.isSuccessful() || response.body() == null) {
-                        fetchPipedStreamsAtIndex(videoId, index + 1, callback, "Piped HTTP " + response.code());
+                        fetchPipedStreamsAtIndex(videoId, index + 1, callback, originalError,
+                                "Piped HTTP " + response.code());
                         return;
                     }
                     JsonObject root = new JsonParser().parse(response.body().string()).getAsJsonObject();
@@ -2505,10 +2586,11 @@ public class YouTubeApi {
                         postSuccess(callback, new StreamListResult(
                                 sorted, defIdx, title, uploader, null, isLive, "", "", "PIPED", "PIPED(ok)"));
                     } else {
-                        fetchPipedStreamsAtIndex(videoId, index + 1, callback, "Piped không có luồng H.264");
+                        fetchPipedStreamsAtIndex(videoId, index + 1, callback, originalError,
+                                "Piped không có luồng H.264");
                     }
                 } catch (Exception e) {
-                    fetchPipedStreamsAtIndex(videoId, index + 1, callback, e.getMessage());
+                    fetchPipedStreamsAtIndex(videoId, index + 1, callback, originalError, e.getMessage());
                 } finally {
                     response.close();
                 }
@@ -2518,7 +2600,7 @@ public class YouTubeApi {
 
     private void fallbackToInvidious(final String videoId, final ApiCallback<StreamListResult> callback,
             final String originalError) {
-        fetchPipedStreamsAtIndex(videoId, 0, callback, originalError);
+        fetchPipedStreamsAtIndex(videoId, 0, callback, originalError, "");
     }
 
     public static String normalizeAdaptiveQualityLabel(String qLabel, int height) {

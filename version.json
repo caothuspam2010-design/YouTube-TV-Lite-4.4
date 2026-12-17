@@ -1,6 +1,6 @@
 {
-  "versionCode": 62,
-  "versionName": "2.1.11",
-  "apkUrl": "https://github.com/caothuspam2010-design/YouTube-TV-Lite-4.4/releases/download/v2.1.11/YouTube_TV_Lite_v2.1.11.apk",
-  "changelog": "- Sửa triệt để lỗi chọn 1080p nhưng ExoPlayer phát 720p (1280x720) trên TV/màn hình HD bằng cách xóa giới hạn viewport mặc định cho VOD, khóa đồng thời min/max độ phân giải và bật ưu tiên bitrate cao nhất khi chọn cứng chất lượng\n- Đồng bộ cờ Tự động ABR (pref_auto_abr) khi chọn độ phân giải mặc định trong Cài đặt và nâng ước lượng băng thông khởi tạo lên 8 Mbps để không tự kẹp dưới 1080p lúc mở video\n- Bổ sung cơ chế tự động chuyển từ HLS sang DASH đơn luồng đúng độ phân giải (ví dụ 1920x1080 itag 137) nếu playlist HLS vẫn chọn track nhỏ hơn mức yêu cầu, đồng thời hỗ trợ chính xác video 21:9 và video dọc 9:16"
+  "versionCode": 63,
+  "versionName": "2.1.12",
+  "apkUrl": "https://github.com/caothuspam2010-design/YouTube-TV-Lite-4.4/releases/download/v2.1.12/YouTube_TV_Lite_v2.1.12.apk",
+  "changelog": "- Sửa lỗi tải luồng rơi xuống Piped HTTP 500 trên một số video trẻ em (Made for Kids) bằng cách loại bỏ phản hồi SABR rỗng (không có URL/HLS) ngay trong isPlayablePlayerJson()\n- Tự động fallback sang đầy đủ luồng H.264/AAC của ANDROID companion nếu client chính không trả về luồng H.264 hợp lệ\n- Hạ fallback IOS về 20.10.4 (trả URL trực tiếp thay vì SABR-only), thêm 1 lần thử lại nhanh cho IOS_PRODUCER khi Wi-Fi TV rớt nhịp và nâng timeout chờ luồng chính lên 12 giây\n- Giữ lại đầy đủ chuỗi lỗi gốc của YouTube trong Nhật ký lỗi ngay cả khi Piped dự phòng trả HTTP 500"
 }

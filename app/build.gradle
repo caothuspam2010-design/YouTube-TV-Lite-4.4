@@ -9,8 +9,8 @@ android {
         applicationId "com.youtubetv.lite44"
         minSdk 19
         targetSdk 32
-        versionCode 62
-        versionName "2.1.11"
+        versionCode 63
+        versionName "2.1.12"
 
         multiDexEnabled true
         vectorDrawables.useSupportLibrary = true
