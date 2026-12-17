@@ -5,6 +5,11 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.speech.RecognizerIntent;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
@@ -44,9 +49,11 @@ public class SearchActivity extends AppCompatActivity implements VideoGridAdapte
     private static final String KEY_RECENT_SEARCHES = "pref_recent_searches";
     private static final String KEY_RECENT_SEARCHES_ORDERED = "pref_recent_searches_ordered_v2";
     private static final int MAX_RECENT_SEARCHES = 12;
+    private static final int REQ_VOICE_SEARCH = 2044;
 
     private EditText etSearchQuery;
     private Button btnDoSearch;
+    private Button btnVoiceSearch;
     private Button btnClearSearch;
     private Button btnBack;
     private View layoutVirtualKeyboard;
@@ -57,6 +64,35 @@ public class SearchActivity extends AppCompatActivity implements VideoGridAdapte
 
     private VideoGridAdapter videoGridAdapter;
     private int searchToken = 0;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final List<String> liveAutocompleteSuggestions = new ArrayList<>();
+    private final Runnable autocompleteDebounceRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing() || isDestroyed() || etSearchQuery == null) return;
+            final String q = etSearchQuery.getText().toString().trim();
+            if (q.length() < 2) {
+                liveAutocompleteSuggestions.clear();
+                setupSuggestions();
+                return;
+            }
+            YouTubeApi.getInstance().getSearchSuggestions(q, new YouTubeApi.ApiCallback<List<String>>() {
+                @Override
+                public void onSuccess(List<String> result) {
+                    if (isFinishing() || isDestroyed()) return;
+                    liveAutocompleteSuggestions.clear();
+                    if (result != null) {
+                        liveAutocompleteSuggestions.addAll(result);
+                    }
+                    setupSuggestions();
+                }
+
+                @Override
+                public void onError(String error) {
+                }
+            });
+        }
+    };
 
     private final List<String> defaultSuggestions = Arrays.asList(
             "🔥 Xu hướng " + Calendar.getInstance().get(Calendar.YEAR),
@@ -106,6 +142,7 @@ public class SearchActivity extends AppCompatActivity implements VideoGridAdapte
     private void initViews() {
         etSearchQuery = findViewById(R.id.etSearchQuery);
         btnDoSearch = findViewById(R.id.btnDoSearch);
+        btnVoiceSearch = findViewById(R.id.btnVoiceSearch);
         btnClearSearch = findViewById(R.id.btnClearSearch);
         btnBack = findViewById(R.id.btnBack);
         layoutVirtualKeyboard = findViewById(R.id.layoutVirtualKeyboard);
@@ -116,6 +153,34 @@ public class SearchActivity extends AppCompatActivity implements VideoGridAdapte
 
         btnBack.setOnClickListener(v -> finish());
         btnDoSearch.setOnClickListener(v -> performSearch());
+
+        if (btnVoiceSearch != null) {
+            Intent probe = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            if (probe.resolveActivity(getPackageManager()) != null) {
+                btnVoiceSearch.setVisibility(View.VISIBLE);
+                btnVoiceSearch.setOnClickListener(v -> startVoiceSearch());
+                setupFocusAnimation(btnVoiceSearch);
+            } else {
+                btnVoiceSearch.setVisibility(View.GONE);
+            }
+        }
+
+        etSearchQuery.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override
+            public void afterTextChanged(Editable s) {
+                mainHandler.removeCallbacks(autocompleteDebounceRunnable);
+                if (s == null || s.toString().trim().length() < 2) {
+                    if (!liveAutocompleteSuggestions.isEmpty()) {
+                        liveAutocompleteSuggestions.clear();
+                        setupSuggestions();
+                    }
+                    return;
+                }
+                mainHandler.postDelayed(autocompleteDebounceRunnable, 260L);
+            }
+        });
         if (btnClearSearch != null) {
             btnClearSearch.setOnClickListener(v -> {
                 etSearchQuery.setText("");
@@ -171,7 +236,8 @@ public class SearchActivity extends AppCompatActivity implements VideoGridAdapte
                 R.id.key_M, R.id.key_N, R.id.key_O, R.id.key_P, R.id.key_Q, R.id.key_R,
                 R.id.key_S, R.id.key_T, R.id.key_U, R.id.key_V, R.id.key_W, R.id.key_X,
                 R.id.key_Y, R.id.key_Z, R.id.key_1, R.id.key_2, R.id.key_3, R.id.key_4,
-                R.id.key_5, R.id.key_6, R.id.key_7, R.id.key_8, R.id.key_9, R.id.key_0
+                R.id.key_5, R.id.key_6, R.id.key_7, R.id.key_8, R.id.key_9, R.id.key_0,
+                R.id.key_AW, R.id.key_AA, R.id.key_DD, R.id.key_EE, R.id.key_OO, R.id.key_OW, R.id.key_UW
         };
 
         for (int id : letterKeyIds) {
@@ -215,7 +281,7 @@ public class SearchActivity extends AppCompatActivity implements VideoGridAdapte
 
         // Right-most keys navigation flow to search results/suggestions
         int[] rightmostKeyIds = {
-                R.id.key_F, R.id.key_L, R.id.key_R, R.id.key_X, R.id.key_4, R.id.key_0, R.id.key_search
+                R.id.key_F, R.id.key_L, R.id.key_R, R.id.key_X, R.id.key_4, R.id.key_0, R.id.key_UW, R.id.key_search
         };
         View.OnKeyListener keyRightListener = (v, keyCode, event) -> {
             if (event.getAction() == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
@@ -322,8 +388,42 @@ public class SearchActivity extends AppCompatActivity implements VideoGridAdapte
         });
     }
 
+    private void startVoiceSearch() {
+        try {
+            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "vi-VN");
+            intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Nói từ khóa tìm kiếm YouTube...");
+            startActivityForResult(intent, REQ_VOICE_SEARCH);
+        } catch (Throwable t) {
+            Toast.makeText(this, "Thiết bị không hỗ trợ tìm kiếm bằng giọng nói", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_VOICE_SEARCH && resultCode == RESULT_OK && data != null) {
+            ArrayList<String> matches = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+            if (matches != null && !matches.isEmpty() && matches.get(0) != null && !matches.get(0).trim().isEmpty()) {
+                String spoken = matches.get(0).trim();
+                etSearchQuery.setText(spoken);
+                etSearchQuery.setSelection(spoken.length());
+                performSearch();
+            }
+        }
+    }
+
     private void setupSuggestions() {
         layoutSuggestions.removeAllViews();
+
+        // 0. Live YouTube Autocomplete suggestions when typing
+        if (!liveAutocompleteSuggestions.isEmpty()) {
+            for (final String suggestion : liveAutocompleteSuggestions) {
+                addSuggestionChip("🔍 " + suggestion, suggestion, false);
+            }
+            return;
+        }
 
         // 1. Load ordered recent searches (newest first)
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
@@ -746,6 +846,14 @@ public class SearchActivity extends AppCompatActivity implements VideoGridAdapte
             com.bumptech.glide.Glide.get(this).trimMemory(level);
         } catch (Throwable ignored) {
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null);
+        YouTubeApi.getInstance().cancelCallsByTag(YouTubeApi.TAG_SUGGEST_CALL);
+        YouTubeApi.getInstance().cancelCallsByTag(YouTubeApi.TAG_FEED_CALL);
+        super.onDestroy();
     }
 
     @Override

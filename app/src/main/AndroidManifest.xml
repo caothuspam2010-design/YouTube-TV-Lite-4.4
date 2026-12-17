@@ -74,6 +74,18 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
             android:exported="false" />
 
+        <!-- YouTube Channel Page (Videos / Shorts / Live + Infinite Scroll) -->
+        <activity
+            android:name=".ui.ChannelActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
+            android:exported="false" />
+
+        <!-- Structured 5-Group Settings Screen -->
+        <activity
+            android:name=".ui.SettingsActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
+            android:exported="false" />
+
         <!-- FileProvider for OTA APK installation on Android 7.0+ (API 24-32) -->
         <provider
             android:name="androidx.core.content.FileProvider"

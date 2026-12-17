@@ -14,10 +14,14 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.youtubetv.lite44.model.CaptionTrack;
+import com.youtubetv.lite44.model.ChannelPageResult;
+import com.youtubetv.lite44.model.NextVideoResult;
 import com.youtubetv.lite44.model.StreamOption;
 import com.youtubetv.lite44.model.VideoItem;
 
+import java.io.File;
 import java.io.IOException;
+import java.net.URLEncoder;
 import java.security.Provider;
 import java.security.SecureRandom;
 import java.security.Security;
@@ -40,9 +44,11 @@ import java.util.regex.Pattern;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
 
 import org.conscrypt.Conscrypt;
 
+import okhttp3.Cache;
 import okhttp3.Call;
 import okhttp3.Callback;
 import okhttp3.ConnectionPool;
@@ -58,8 +64,11 @@ import okhttp3.TlsVersion;
 public class YouTubeApi {
     private static final String TAG = "YouTubeApi";
     private static YouTubeApi instance;
-    private final OkHttpClient okHttpClient;
+    private volatile OkHttpClient okHttpClient;
+    private volatile OkHttpClient mediaOkHttpClient;
     private final Handler mainHandler;
+    private volatile String preferredGl = "VN";
+    private volatile String preferredHl = "vi";
 
     private static final MediaType JSON_MEDIA = MediaType.parse("application/json; charset=utf-8");
 
@@ -145,8 +154,12 @@ public class YouTubeApi {
     public static final String DEFAULT_VISIONOS_VISITOR_DATA = "CgtBSmd3bWc2Y2tGNCirydvXBjIKCgJWThIEGgAgUWKrAgqoAkN0c0JDQVVTalFFQkRCNlBESzd2SFlnblNxT2w3SFo1MlNGQjM2d2FkTDZBeXd2YVdVdTNJam5xMmFaNlk2b1lZZHBjZ0FoN1ozeEZqSlZLc295LXEyTzZYdVQ5ZFFZY0QtOEJGREFrZEJmWFlzWUpiOU05SEdyazRDRUpUakVNN2Z6aHFNanUyNUNZUXhXYnJVTWNyNDdsWE9PbjV2WnFIY1JmN0h0OVpiVFk0c1AxTG9wY0tsd1lZa01faU41Tk1vbVhoVjBvQlRKRkFSeFk5V3BPbks3RVM0UG12cXR3dWh2S1pleE5HQWRNM0FrZ1p4WXQwc1VKYlFFUWNhcC1mdzBXTnFkU3I5bFRjQjFJclN5VmZoTDRPS3pGRFpQdkk3THRkbVlI";
 
     private static final String PREFS_NAME = "yt_api_prefs";
+    private static final String APP_PREFS_NAME = "youtube_tv_lite_prefs";
+    public static final String KEY_REGION_GL = "pref_region_gl";
+    public static final String KEY_LANG_HL = "pref_lang_hl";
     private static final String KEY_VISION_VISITOR_DATA = "vision_visitor_data";
     private static final int MAX_HLS_CACHE_ENTRIES = 64;
+    private static final long HTTP_CACHE_SIZE_BYTES = 12L * 1024L * 1024L;
     private static final Map<String, String> S_HLS_URL_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
     private static final Pattern RESOLUTION_P_PATTERN = Pattern.compile("(\\d{3,4})p", Pattern.CASE_INSENSITIVE);
     private final ExecutorService parseExecutor = Executors.newFixedThreadPool(2, new ThreadFactory() {
@@ -160,10 +173,63 @@ public class YouTubeApi {
     private volatile Context appContext;
     private volatile String cachedVisionOsVisitorData = null;
 
+    public String getPreferredGl() {
+        return preferredGl;
+    }
+
+    public String getPreferredHl() {
+        return preferredHl;
+    }
+
+    public void setRegionAndLanguage(Context context, String gl, String hl) {
+        if (gl != null && !gl.trim().isEmpty()) {
+            preferredGl = gl.trim().toUpperCase(Locale.US);
+        }
+        if (hl != null && !hl.trim().isEmpty()) {
+            preferredHl = hl.trim().toLowerCase(Locale.US);
+        }
+        Context ctx = context != null ? context.getApplicationContext() : appContext;
+        if (ctx != null) {
+            try {
+                ctx.getSharedPreferences(APP_PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString(KEY_REGION_GL, preferredGl)
+                        .putString(KEY_LANG_HL, preferredHl)
+                        .apply();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    public void clearHttpDiskCache() {
+        try {
+            Cache cache = okHttpClient.cache();
+            if (cache != null) {
+                cache.evictAll();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     public synchronized void init(Context context) {
         if (context != null) {
             this.appContext = context.getApplicationContext();
             YouTubeOAuthManager.getInstance().init(this.appContext);
+            try {
+                SharedPreferences appSp = appContext.getSharedPreferences(APP_PREFS_NAME, Context.MODE_PRIVATE);
+                preferredGl = appSp.getString(KEY_REGION_GL, "VN");
+                preferredHl = appSp.getString(KEY_LANG_HL, "vi");
+            } catch (Throwable ignored) {
+            }
+            try {
+                if (okHttpClient.cache() == null) {
+                    File cacheDir = new File(appContext.getCacheDir(), "yt_http_cache");
+                    okHttpClient = okHttpClient.newBuilder()
+                            .cache(new Cache(cacheDir, HTTP_CACHE_SIZE_BYTES))
+                            .build();
+                }
+            } catch (Throwable ignored) {
+            }
             try {
                 SharedPreferences sp = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
                 String saved = sp.getString(KEY_VISION_VISITOR_DATA, null);
@@ -172,6 +238,10 @@ public class YouTubeApi {
                     Log.d(TAG, "Loaded cached VisionOS visitorData from SharedPreferences");
                 }
             } catch (Exception ignored) {
+            }
+            try {
+                RemoteClientConfig.getInstance().init(this.appContext, okHttpClient);
+            } catch (Throwable ignored) {
             }
         }
         ensureVisitorDataPrewarmed();
@@ -394,20 +464,32 @@ public class YouTubeApi {
                 .followSslRedirects(true)
                 .retryOnConnectionFailure(true);
 
-        // Enforce Conscrypt BoringSSL (TLS 1.3 + TLS 1.2 GCM/ChaCha20 + SNI + HTTP/1.1) on Android <= 5.1, with TLSSocketFactory fallback
+        // Enforce Conscrypt BoringSSL (TLS 1.3 + TLS 1.2 + SNI + HTTP/1.1) with real X.509 certificate
+        // verification (ModernTrustManager bundling ISRG Root X1, GTS Root R1/R4, DigiCert G2) on Android <= 5.1.
         if (Build.VERSION.SDK_INT <= 22) {
+            X509TrustManager activeTrustManager = null;
+            boolean usingVerifiedTrustManager = false;
+            try {
+                activeTrustManager = ModernTrustManager.createDefault();
+                usingVerifiedTrustManager = true;
+            } catch (Throwable tmErr) {
+                Log.w(TAG, "ModernTrustManager init failed, using legacy fallback: " + tmErr.getMessage());
+                activeTrustManager = new TrustAllManager();
+            }
+
             boolean conscryptReady = false;
             try {
                 Provider conscryptProvider = Conscrypt.newProvider();
                 Security.insertProviderAt(conscryptProvider, 1);
 
-                TrustAllManager trustAllManager = new TrustAllManager();
                 SSLContext sslContext = SSLContext.getInstance("TLS", conscryptProvider);
-                sslContext.init(null, new TrustManager[] { trustAllManager }, new SecureRandom());
+                sslContext.init(null, new TrustManager[] { activeTrustManager }, new SecureRandom());
 
                 TLSSocketFactory conscryptSocketFactory = new TLSSocketFactory(sslContext);
-                builder.sslSocketFactory(conscryptSocketFactory, trustAllManager);
-                builder.hostnameVerifier(trustAllManager);
+                builder.sslSocketFactory(conscryptSocketFactory, activeTrustManager);
+                if (!usingVerifiedTrustManager && activeTrustManager instanceof TrustAllManager) {
+                    builder.hostnameVerifier((TrustAllManager) activeTrustManager);
+                }
                 builder.protocols(Collections.singletonList(Protocol.HTTP_1_1));
 
                 ConnectionSpec modernSpec = new ConnectionSpec.Builder(ConnectionSpec.MODERN_TLS)
@@ -417,17 +499,18 @@ public class YouTubeApi {
                 builder.connectionSpecs(Arrays.asList(modernSpec, ConnectionSpec.COMPATIBLE_TLS, ConnectionSpec.CLEARTEXT));
 
                 conscryptReady = true;
-                Log.i(TAG, "Đã bật Conscrypt BoringSSL (TLS 1.3 / TLS 1.2 + SNI + HTTP/1.1) cho Android 4.4");
+                Log.i(TAG, "Đã bật Conscrypt BoringSSL (TLS 1.3/1.2 + xác thực chứng chỉ CA hiện đại) cho Android 4.4");
             } catch (Throwable t) {
                 Log.w(TAG, "Không nạp được Conscrypt, dùng TLSSocketFactory dự phòng: " + t.getMessage());
             }
 
             if (!conscryptReady) {
                 try {
-                    TrustAllManager trustAllManager = new TrustAllManager();
-                    TLSSocketFactory tlsSocketFactory = new TLSSocketFactory(new TrustManager[] { trustAllManager });
-                    builder.sslSocketFactory(tlsSocketFactory, trustAllManager);
-                    builder.hostnameVerifier(trustAllManager);
+                    TLSSocketFactory tlsSocketFactory = new TLSSocketFactory(new TrustManager[] { activeTrustManager });
+                    builder.sslSocketFactory(tlsSocketFactory, activeTrustManager);
+                    if (!usingVerifiedTrustManager && activeTrustManager instanceof TrustAllManager) {
+                        builder.hostnameVerifier((TrustAllManager) activeTrustManager);
+                    }
                     builder.protocols(Collections.singletonList(Protocol.HTTP_1_1));
 
                     ConnectionSpec tls12Spec = new ConnectionSpec.Builder(ConnectionSpec.MODERN_TLS)
@@ -442,14 +525,30 @@ public class YouTubeApi {
         }
 
         okHttpClient = builder.build();
+        mediaOkHttpClient = okHttpClient.newBuilder()
+                .cache(null)
+                .connectionPool(new ConnectionPool(6, 5, TimeUnit.MINUTES))
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(25, TimeUnit.SECONDS)
+                .build();
     }
 
     public OkHttpClient getOkHttpClient() {
         return okHttpClient;
     }
 
+    /**
+     * Dedicated uncached OkHttpClient for ExoPlayer video/audio media streaming so large video chunks
+     * never evict the API HTTP disk cache or contend with API dispatcher slots.
+     */
+    public OkHttpClient getMediaOkHttpClient() {
+        return mediaOkHttpClient;
+    }
+
     public static final String TAG_FEED_CALL = "yt_feed_call";
     public static final String TAG_RELATED_CALL = "yt_related_call";
+    public static final String TAG_SUGGEST_CALL = "yt_suggest_call";
+    public static final String TAG_CHANNEL_CALL = "yt_channel_call";
 
     public void cancelCallsByTag(Object tag) {
         if (tag == null) {
@@ -484,9 +583,9 @@ public class YouTubeApi {
             JsonObject client = new JsonObject();
 
             client.addProperty("clientName", "WEB");
-            client.addProperty("clientVersion", WEB_CLIENT_VERSION);
-            client.addProperty("hl", "vi");
-            client.addProperty("gl", "VN");
+            client.addProperty("clientVersion", RemoteClientConfig.getInstance().get().webVersion);
+            client.addProperty("hl", preferredHl);
+            client.addProperty("gl", preferredGl);
             context.add("client", client);
             root.add("context", context);
             root.addProperty("query", query);
@@ -635,80 +734,7 @@ public class YouTubeApi {
     }
 
     private VideoItem parseSingleVideoRenderer(JsonObject v) {
-        if (v == null)
-            return null;
-        String videoId = v.has("videoId") ? v.get("videoId").getAsString() : "";
-        if (videoId.isEmpty())
-            return null;
-
-        String title = v.has("title") ? extractRunsOrSimpleText(v.getAsJsonObject("title")) : "";
-
-        String channel = "";
-        if (v.has("ownerText")) {
-            channel = extractRunsOrSimpleText(v.getAsJsonObject("ownerText"));
-        } else if (v.has("shortBylineText")) {
-            channel = extractRunsOrSimpleText(v.getAsJsonObject("shortBylineText"));
-        }
-
-        String duration = "";
-        if (v.has("lengthText")) {
-            JsonObject lenObj = v.getAsJsonObject("lengthText");
-            if (lenObj.has("simpleText")) {
-                duration = lenObj.get("simpleText").getAsString();
-            }
-        }
-
-        String views = "";
-        if (v.has("viewCountText")) {
-            JsonObject viewObj = v.getAsJsonObject("viewCountText");
-            if (viewObj.has("simpleText")) {
-                views = viewObj.get("simpleText").getAsString();
-            } else if (viewObj.has("runs")) {
-                StringBuilder sb = new StringBuilder();
-                for (JsonElement r : viewObj.getAsJsonArray("runs")) {
-                    sb.append(r.getAsJsonObject().get("text").getAsString());
-                }
-                views = sb.toString();
-            }
-        }
-
-        String thumbUrl = "https://i.ytimg.com/vi/" + videoId + "/hqdefault.jpg";
-        if (v.has("thumbnail")) {
-            JsonObject thumbObj = v.getAsJsonObject("thumbnail");
-            if (thumbObj.has("thumbnails")) {
-                JsonArray thumbs = thumbObj.getAsJsonArray("thumbnails");
-                if (thumbs.size() > 0) {
-                    thumbUrl = thumbs.get(thumbs.size() - 1).getAsJsonObject().get("url").getAsString();
-                }
-            }
-        }
-
-        String channelAvatar = "";
-        if (v.has("channelThumbnailSupportedRenderers")) {
-            try {
-                JsonObject ctsr = v.getAsJsonObject("channelThumbnailSupportedRenderers");
-                if (ctsr.has("channelThumbnailWithLinkRenderer")) {
-                    JsonObject ctwl = ctsr.getAsJsonObject("channelThumbnailWithLinkRenderer");
-                    if (ctwl.has("thumbnail") && ctwl.getAsJsonObject("thumbnail").has("thumbnails")) {
-                        JsonArray cThumbs = ctwl.getAsJsonObject("thumbnail").getAsJsonArray("thumbnails");
-                        if (cThumbs.size() > 0) {
-                            channelAvatar = cThumbs.get(0).getAsJsonObject().get("url").getAsString();
-                        }
-                    }
-                }
-            } catch (Exception ignored) {
-            }
-        }
-
-        String published = "";
-        if (v.has("publishedTimeText")) {
-            JsonObject pubObj = v.getAsJsonObject("publishedTimeText");
-            if (pubObj.has("simpleText")) {
-                published = pubObj.get("simpleText").getAsString();
-            }
-        }
-
-        return new VideoItem(videoId, title, thumbUrl, channel, duration, views, channelAvatar, published);
+        return InnerTubeContentParser.parseVideoRendererObject(v);
     }
 
     /**
@@ -1039,9 +1065,9 @@ public class YouTubeApi {
             JsonObject context = new JsonObject();
             JsonObject client = new JsonObject();
             client.addProperty("clientName", "WEB");
-            client.addProperty("clientVersion", WEB_CLIENT_VERSION);
-            client.addProperty("hl", "vi");
-            client.addProperty("gl", "VN");
+            client.addProperty("clientVersion", RemoteClientConfig.getInstance().get().webVersion);
+            client.addProperty("hl", preferredHl);
+            client.addProperty("gl", preferredGl);
             context.add("client", client);
             JsonObject root = new JsonObject();
             root.add("context", context);
@@ -1391,20 +1417,21 @@ public class YouTubeApi {
     private void executeAndroidVrPlayerCall(final String videoId, final String visitorData,
             final ApiCallback<JsonObject> callback) {
         try {
+            RemoteClientConfig.ConfigSnapshot rc = RemoteClientConfig.getInstance().get();
             JsonObject client = new JsonObject();
             client.addProperty("clientName", ANDROID_VR_CLIENT_NAME);
-            client.addProperty("clientVersion", ANDROID_VR_CLIENT_VERSION);
+            client.addProperty("clientVersion", rc.androidVrVersion);
             client.addProperty("deviceMake", "Oculus");
             client.addProperty("deviceModel", "Quest 3");
             client.addProperty("osName", "Android");
             client.addProperty("osVersion", "12L");
             client.addProperty("androidSdkVersion", 32);
-            client.addProperty("userAgent", ANDROID_VR_USER_AGENT);
+            client.addProperty("userAgent", rc.androidVrUserAgent);
             if (visitorData != null && !visitorData.isEmpty()) {
                 client.addProperty("visitorData", visitorData);
             }
-            client.addProperty("hl", "vi");
-            client.addProperty("gl", "VN");
+            client.addProperty("hl", preferredHl);
+            client.addProperty("gl", preferredGl);
 
             JsonObject context = new JsonObject();
             context.add("client", client);
@@ -1420,9 +1447,9 @@ public class YouTubeApi {
                     .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
                     .post(RequestBody.create(JSON_MEDIA, root.toString()))
                     .addHeader("Content-Type", "application/json")
-                    .addHeader("User-Agent", ANDROID_VR_USER_AGENT)
+                    .addHeader("User-Agent", rc.androidVrUserAgent)
                     .addHeader("X-YouTube-Client-Name", "28")
-                    .addHeader("X-YouTube-Client-Version", ANDROID_VR_CLIENT_VERSION);
+                    .addHeader("X-YouTube-Client-Version", rc.androidVrVersion);
             if (visitorData != null && !visitorData.isEmpty()) {
                 rb.addHeader("X-Goog-Visitor-Id", visitorData);
             }
@@ -1477,19 +1504,20 @@ public class YouTubeApi {
             final String visitorData,
             final ApiCallback<JsonObject> callback) {
         try {
+            RemoteClientConfig.ConfigSnapshot rc = RemoteClientConfig.getInstance().get();
             JsonObject client = new JsonObject();
             client.addProperty("clientName", IOS_PRODUCER_CLIENT_NAME);
-            client.addProperty("clientVersion", IOS_PRODUCER_CLIENT_VERSION);
+            client.addProperty("clientVersion", rc.iosProducerVersion);
             client.addProperty("deviceMake", "Apple");
             client.addProperty("deviceModel", "iPhone16,2");
             client.addProperty("osName", "iPhone");
             client.addProperty("osVersion", "18.3.2.22D82");
-            client.addProperty("userAgent", IOS_PRODUCER_USER_AGENT);
+            client.addProperty("userAgent", rc.iosProducerUserAgent);
             if (visitorData != null && !visitorData.isEmpty()) {
                 client.addProperty("visitorData", visitorData);
             }
-            client.addProperty("hl", "vi");
-            client.addProperty("gl", "VN");
+            client.addProperty("hl", preferredHl);
+            client.addProperty("gl", preferredGl);
 
             JsonObject context = new JsonObject();
             context.add("client", client);
@@ -1505,9 +1533,9 @@ public class YouTubeApi {
                     .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
                     .post(RequestBody.create(JSON_MEDIA, root.toString()))
                     .addHeader("Content-Type", "application/json")
-                    .addHeader("User-Agent", IOS_PRODUCER_USER_AGENT)
+                    .addHeader("User-Agent", rc.iosProducerUserAgent)
                     .addHeader("X-YouTube-Client-Name", "92")
-                    .addHeader("X-YouTube-Client-Version", IOS_PRODUCER_CLIENT_VERSION);
+                    .addHeader("X-YouTube-Client-Version", rc.iosProducerVersion);
             if (visitorData != null && !visitorData.isEmpty()) {
                 rb.addHeader("X-Goog-Visitor-Id", visitorData);
             }
@@ -1520,16 +1548,17 @@ public class YouTubeApi {
 
     private void requestIosPlayerJson(final String videoId, final ApiCallback<JsonObject> callback) {
         try {
+            RemoteClientConfig.ConfigSnapshot rc = RemoteClientConfig.getInstance().get();
             JsonObject client = new JsonObject();
             client.addProperty("clientName", IOS_CLIENT_NAME);
-            client.addProperty("clientVersion", IOS_CLIENT_VERSION);
+            client.addProperty("clientVersion", rc.iosVersion);
             client.addProperty("deviceMake", "Apple");
             client.addProperty("deviceModel", "iPhone16,2");
             client.addProperty("osName", "iPhone");
             client.addProperty("osVersion", "18.3.2.22D82");
-            client.addProperty("userAgent", IOS_USER_AGENT);
-            client.addProperty("hl", "vi");
-            client.addProperty("gl", "VN");
+            client.addProperty("userAgent", rc.iosUserAgent);
+            client.addProperty("hl", preferredHl);
+            client.addProperty("gl", preferredGl);
 
             JsonObject context = new JsonObject();
             context.add("client", client);
@@ -1545,9 +1574,9 @@ public class YouTubeApi {
                     .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
                     .post(RequestBody.create(JSON_MEDIA, root.toString()))
                     .addHeader("Content-Type", "application/json")
-                    .addHeader("User-Agent", IOS_USER_AGENT)
+                    .addHeader("User-Agent", rc.iosUserAgent)
                     .addHeader("X-YouTube-Client-Name", "5")
-                    .addHeader("X-YouTube-Client-Version", IOS_CLIENT_VERSION)
+                    .addHeader("X-YouTube-Client-Version", rc.iosVersion)
                     .build();
 
             executeSimplePlayerRequest(request, "IOS", callback);
@@ -1626,14 +1655,15 @@ public class YouTubeApi {
             root.addProperty("contentCheckOk", true);
             root.addProperty("racyCheckOk", true);
 
+            RemoteClientConfig.ConfigSnapshot rc = RemoteClientConfig.getInstance().get();
             String url = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
             Request.Builder reqBuilder = new Request.Builder()
                     .url(url)
                     .post(RequestBody.create(JSON_MEDIA, root.toString()))
                     .addHeader("Content-Type", "application/json")
-                    .addHeader("User-Agent", VISIONOS_USER_AGENT)
+                    .addHeader("User-Agent", rc.visionOsUserAgent)
                     .addHeader("X-YouTube-Client-Name", "101")
-                    .addHeader("X-YouTube-Client-Version", VISIONOS_CLIENT_VERSION)
+                    .addHeader("X-YouTube-Client-Version", rc.visionOsVersion)
                     .addHeader("Origin", "https://www.youtube.com")
                     .addHeader("Referer", "https://www.youtube.com/");
             if (visitorData != null && !visitorData.trim().isEmpty()) {
@@ -1753,19 +1783,20 @@ public class YouTubeApi {
     }
 
     private static JsonObject buildVisionOsClientJson(String visitorData) {
+        RemoteClientConfig.ConfigSnapshot rc = RemoteClientConfig.getInstance().get();
         JsonObject client = new JsonObject();
         client.addProperty("clientName", VISIONOS_CLIENT_NAME);
-        client.addProperty("clientVersion", VISIONOS_CLIENT_VERSION);
+        client.addProperty("clientVersion", rc.visionOsVersion);
         client.addProperty("clientScreen", "WATCH");
         client.addProperty("platform", "MOBILE");
         if (visitorData != null && !visitorData.isEmpty()) {
             client.addProperty("visitorData", visitorData);
         }
         client.addProperty("deviceMake", "Apple");
-        client.addProperty("deviceModel", VISIONOS_DEVICE_MODEL);
+        client.addProperty("deviceModel", rc.visionOsDeviceModel);
         client.addProperty("osName", "visionOS");
-        client.addProperty("osVersion", VISIONOS_OS_VERSION);
-        client.addProperty("userAgent", VISIONOS_USER_AGENT);
+        client.addProperty("osVersion", rc.visionOsOsVersion);
+        client.addProperty("userAgent", rc.visionOsUserAgent);
         client.addProperty("hl", "vi");
         client.addProperty("gl", "VN");
         client.addProperty("utcOffsetMinutes", 0);
@@ -2511,12 +2542,16 @@ public class YouTubeApi {
 
     private void fetchPipedStreamsAtIndex(final String videoId, final int index,
             final ApiCallback<StreamListResult> callback, final String originalError, final String lastPipedError) {
-        if (index >= PIPED_INSTANCES.length) {
+        List<String> pipedList = RemoteClientConfig.getInstance().get().pipedInstances;
+        if (pipedList == null || pipedList.isEmpty()) {
+            pipedList = Arrays.asList(PIPED_INSTANCES);
+        }
+        if (index >= pipedList.size()) {
             postError(callback, formatPipedFallbackError(originalError, lastPipedError));
             return;
         }
         Request request = new Request.Builder()
-                .url(PIPED_INSTANCES[index] + videoId)
+                .url(pipedList.get(index) + videoId)
                 .header("User-Agent",
                         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
                 .header("Accept", "application/json, text/plain, */*")
@@ -2802,94 +2837,231 @@ public class YouTubeApi {
     }
 
     /**
-     * Get rich related / recommended videos for the currently playing video (40-60+
-     * videos).
+     * Fetches genuine YouTube related videos, video chapters, full description, channelId,
+     * subscriber count, like count, and top comments via a single InnerTube {@code /next} call.
+     * Falls back to 1 clean search query only if {@code /next} returns no related items.
      */
-    public void getRelatedVideos(final VideoItem currentVideo, final ApiCallback<List<VideoItem>> callback) {
-        if (currentVideo == null) {
-            postSuccess(callback, new ArrayList<VideoItem>());
+    public void getNextVideoDetails(final VideoItem currentVideo, final ApiCallback<NextVideoResult> callback) {
+        if (currentVideo == null || currentVideo.getVideoId().isEmpty()) {
+            postSuccess(callback, new NextVideoResult(null, null, null, "", "", "", "", "", ""));
             return;
         }
+        try {
+            JsonObject client = new JsonObject();
+            client.addProperty("clientName", "WEB");
+            client.addProperty("clientVersion", RemoteClientConfig.getInstance().get().webVersion);
+            client.addProperty("hl", preferredHl);
+            client.addProperty("gl", preferredGl);
+            JsonObject context = new JsonObject();
+            context.add("client", client);
+            JsonObject root = new JsonObject();
+            root.add("context", context);
+            root.addProperty("videoId", currentVideo.getVideoId());
 
-        // Clean title from brackets/tags to form a clean search query
+            Request request = new Request.Builder()
+                    .url("https://www.youtube.com/youtubei/v1/next?prettyPrint=false")
+                    .post(RequestBody.create(JSON_MEDIA, root.toString()))
+                    .tag(TAG_RELATED_CALL)
+                    .addHeader("Content-Type", "application/json")
+                    .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                    .build();
+
+            okHttpClient.newCall(request).enqueue(new Callback() {
+                @Override
+                public void onFailure(Call call, IOException e) {
+                    if (call.isCanceled()) return;
+                    fallbackRelatedSearch(currentVideo, null, callback);
+                }
+
+                @Override
+                public void onResponse(Call call, Response response) throws IOException {
+                    try {
+                        if (!response.isSuccessful() || response.body() == null) {
+                            fallbackRelatedSearch(currentVideo, null, callback);
+                            return;
+                        }
+                        String respStr = response.body().string();
+                        NextVideoResult next = InnerTubeContentParser.parseNextResponse(respStr);
+                        if (!next.relatedVideos.isEmpty()) {
+                            postSuccess(callback, next);
+                        } else {
+                            fallbackRelatedSearch(currentVideo, next, callback);
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG, "Error parsing /next: " + t.getMessage());
+                        fallbackRelatedSearch(currentVideo, null, callback);
+                    } finally {
+                        response.close();
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            fallbackRelatedSearch(currentVideo, null, callback);
+        }
+    }
+
+    private void fallbackRelatedSearch(final VideoItem currentVideo, final NextVideoResult partialNext,
+            final ApiCallback<NextVideoResult> callback) {
         String cleanTitle = currentVideo.getTitle()
                 .replaceAll("(?i)\\[.*?\\]|\\(.*?\\)|official|video|mv|hd|full|4k|remaster", " ")
                 .replaceAll("[^\\p{L}\\p{Nd}\\s]", " ")
                 .replaceAll("\\s+", " ")
                 .trim();
-
         String channel = currentVideo.getChannelTitle() != null ? currentVideo.getChannelTitle().trim() : "";
-        String query1 = !channel.isEmpty() && !cleanTitle.isEmpty()
+        String q = !channel.isEmpty() && !cleanTitle.isEmpty()
                 ? channel + " " + cleanTitle
-                : (!cleanTitle.isEmpty() ? cleanTitle : (!channel.isEmpty() ? channel : "video hay thịnh hành việt nam"));
-        String query2 = !channel.isEmpty()
-                ? channel + " mới nhất hot"
-                : (!cleanTitle.isEmpty() ? cleanTitle + " hay nhất" : "video giải trí việt nam");
-        String query3 = !cleanTitle.isEmpty()
-                ? cleanTitle + " tương tự liên quan"
-                : "video hay thịnh hành";
-        String query4 = "video hay triệu view thịnh hành việt nam";
-
-        final List<VideoItem> combinedList = new ArrayList<>();
-        final Set<String> seenIds = new HashSet<>();
-        if (currentVideo.getVideoId() != null && !currentVideo.getVideoId().isEmpty()) {
-            seenIds.add(currentVideo.getVideoId());
-        }
-
-        searchVideosWithTag(query1, TAG_RELATED_CALL, new ApiCallback<List<VideoItem>>() {
+                : (!cleanTitle.isEmpty() ? cleanTitle : "video thịnh hành việt nam");
+        searchVideosWithTag(q, TAG_RELATED_CALL, new ApiCallback<List<VideoItem>>() {
             @Override
-            public void onSuccess(List<VideoItem> r1) {
-                appendUnique(r1, combinedList, seenIds);
-                searchVideosWithTag(query2, TAG_RELATED_CALL, new ApiCallback<List<VideoItem>>() {
-                    @Override
-                    public void onSuccess(List<VideoItem> r2) {
-                        appendUnique(r2, combinedList, seenIds);
-                        searchVideosWithTag(query3, TAG_RELATED_CALL, new ApiCallback<List<VideoItem>>() {
-                            @Override
-                            public void onSuccess(List<VideoItem> r3) {
-                                appendUnique(r3, combinedList, seenIds);
-                                searchVideosWithTag(query4, TAG_RELATED_CALL, new ApiCallback<List<VideoItem>>() {
-                                    @Override
-                                    public void onSuccess(List<VideoItem> r4) {
-                                        appendUnique(r4, combinedList, seenIds);
-                                        postSuccess(callback, combinedList);
-                                    }
-
-                                    @Override
-                                    public void onError(String error) {
-                                        postSuccess(callback, combinedList);
-                                    }
-                                });
-                            }
-
-                            @Override
-                            public void onError(String error) {
-                                postSuccess(callback, combinedList);
-                            }
-                        });
-                    }
-
-                    @Override
-                    public void onError(String error) {
-                        postSuccess(callback, combinedList);
-                    }
-                });
+            public void onSuccess(List<VideoItem> result) {
+                List<VideoItem> filtered = new ArrayList<>();
+                Set<String> seen = new HashSet<>();
+                seen.add(currentVideo.getVideoId());
+                appendUnique(result, filtered, seen);
+                if (partialNext != null) {
+                    postSuccess(callback, new NextVideoResult(
+                            filtered, partialNext.chapters, partialNext.topComments,
+                            partialNext.channelId, partialNext.channelTitle, partialNext.channelAvatarUrl,
+                            partialNext.subscriberCountText, partialNext.likeCountText, partialNext.description));
+                } else {
+                    postSuccess(callback, new NextVideoResult(filtered, null, null, "", "", "", "", "", ""));
+                }
             }
 
             @Override
             public void onError(String error) {
-                searchVideosWithTag(query2, TAG_RELATED_CALL, new ApiCallback<List<VideoItem>>() {
-                    @Override
-                    public void onSuccess(List<VideoItem> r2) {
-                        appendUnique(r2, combinedList, seenIds);
-                        postSuccess(callback, combinedList);
-                    }
+                if (partialNext != null) {
+                    postSuccess(callback, partialNext);
+                } else {
+                    postError(callback, error);
+                }
+            }
+        });
+    }
 
-                    @Override
-                    public void onError(String err2) {
-                        postError(callback, err2);
+    /**
+     * Loads a YouTube Channel page (Videos / Shorts / Live) or next pagination batch via InnerTube {@code /browse}.
+     */
+    public void browseChannel(final String channelId, final String tabParams, final String continuation,
+            final ApiCallback<ChannelPageResult> callback) {
+        if ((channelId == null || channelId.trim().isEmpty())
+                && (continuation == null || continuation.trim().isEmpty())) {
+            postError(callback, "Thiếu mã kênh YouTube");
+            return;
+        }
+        try {
+            JsonObject client = new JsonObject();
+            client.addProperty("clientName", "WEB");
+            client.addProperty("clientVersion", RemoteClientConfig.getInstance().get().webVersion);
+            client.addProperty("hl", preferredHl);
+            client.addProperty("gl", preferredGl);
+            JsonObject context = new JsonObject();
+            context.add("client", client);
+            JsonObject root = new JsonObject();
+            root.add("context", context);
+            if (continuation != null && !continuation.trim().isEmpty()) {
+                root.addProperty("continuation", continuation.trim());
+            } else {
+                root.addProperty("browseId", channelId.trim());
+                if (tabParams != null && !tabParams.trim().isEmpty()) {
+                    root.addProperty("params", tabParams.trim());
+                }
+            }
+
+            Request request = new Request.Builder()
+                    .url("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false")
+                    .post(RequestBody.create(JSON_MEDIA, root.toString()))
+                    .tag(TAG_CHANNEL_CALL)
+                    .addHeader("Content-Type", "application/json")
+                    .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                    .build();
+
+            okHttpClient.newCall(request).enqueue(new Callback() {
+                @Override
+                public void onFailure(Call call, IOException e) {
+                    if (call.isCanceled()) return;
+                    postError(callback, "Không tải được trang kênh: " + e.getMessage());
+                }
+
+                @Override
+                public void onResponse(Call call, Response response) throws IOException {
+                    try {
+                        if (!response.isSuccessful() || response.body() == null) {
+                            postError(callback, "YouTube /browse trả HTTP " + response.code());
+                            return;
+                        }
+                        ChannelPageResult res = InnerTubeContentParser.parseChannelBrowseResponse(
+                                response.body().string(), channelId);
+                        postSuccess(callback, res);
+                    } catch (Throwable t) {
+                        postError(callback, "Lỗi đọc dữ liệu kênh: " + t.getMessage());
+                    } finally {
+                        response.close();
                     }
-                });
+                }
+            });
+        } catch (Throwable t) {
+            postError(callback, "Lỗi tạo yêu cầu /browse: " + t.getMessage());
+        }
+    }
+
+    /**
+     * Fetches live YouTube Search Autocomplete suggestions.
+     */
+    public void getSearchSuggestions(final String query, final ApiCallback<List<String>> callback) {
+        if (query == null || query.trim().length() < 2) {
+            postSuccess(callback, new ArrayList<String>());
+            return;
+        }
+        cancelCallsByTag(TAG_SUGGEST_CALL);
+        try {
+            String url = "https://suggestqueries-clients6.youtube.com/complete/search?client=youtube&ds=yt"
+                    + "&hl=" + URLEncoder.encode(preferredHl, "UTF-8")
+                    + "&gl=" + URLEncoder.encode(preferredGl, "UTF-8")
+                    + "&q=" + URLEncoder.encode(query.trim(), "UTF-8");
+            Request request = new Request.Builder()
+                    .url(url)
+                    .tag(TAG_SUGGEST_CALL)
+                    .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                    .build();
+            okHttpClient.newCall(request).enqueue(new Callback() {
+                @Override
+                public void onFailure(Call call, IOException e) {
+                    if (call.isCanceled()) return;
+                    postError(callback, e.getMessage());
+                }
+
+                @Override
+                public void onResponse(Call call, Response response) throws IOException {
+                    try {
+                        if (!response.isSuccessful() || response.body() == null) {
+                            return;
+                        }
+                        List<String> suggestions = InnerTubeContentParser.parseAutocompleteResponse(response.body().string());
+                        postSuccess(callback, suggestions);
+                    } catch (Throwable ignored) {
+                    } finally {
+                        response.close();
+                    }
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Legacy related videos entrypoint now backed by fast single-call InnerTube {@code /next}.
+     */
+    public void getRelatedVideos(final VideoItem currentVideo, final ApiCallback<List<VideoItem>> callback) {
+        getNextVideoDetails(currentVideo, new ApiCallback<NextVideoResult>() {
+            @Override
+            public void onSuccess(NextVideoResult result) {
+                postSuccess(callback, result != null ? result.relatedVideos : new ArrayList<VideoItem>());
+            }
+
+            @Override
+            public void onError(String error) {
+                postError(callback, error);
             }
         });
     }

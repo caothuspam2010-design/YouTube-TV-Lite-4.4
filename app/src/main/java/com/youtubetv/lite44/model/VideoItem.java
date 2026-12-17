@@ -13,15 +13,20 @@ public class VideoItem implements Serializable {
     private String viewCount;
     private String channelAvatarUrl;
     private String publishedTime;
+    private String channelId;
 
     public VideoItem() {
     }
 
     public VideoItem(String videoId, String title, String thumbnailUrl, String channelTitle, String duration, String viewCount) {
-        this(videoId, title, thumbnailUrl, channelTitle, duration, viewCount, "", "");
+        this(videoId, title, thumbnailUrl, channelTitle, duration, viewCount, "", "", "");
     }
 
     public VideoItem(String videoId, String title, String thumbnailUrl, String channelTitle, String duration, String viewCount, String channelAvatarUrl, String publishedTime) {
+        this(videoId, title, thumbnailUrl, channelTitle, duration, viewCount, channelAvatarUrl, publishedTime, "");
+    }
+
+    public VideoItem(String videoId, String title, String thumbnailUrl, String channelTitle, String duration, String viewCount, String channelAvatarUrl, String publishedTime, String channelId) {
         this.videoId = videoId;
         this.title = title;
         this.thumbnailUrl = thumbnailUrl;
@@ -30,6 +35,7 @@ public class VideoItem implements Serializable {
         this.viewCount = viewCount;
         this.channelAvatarUrl = channelAvatarUrl;
         this.publishedTime = publishedTime;
+        this.channelId = channelId;
     }
 
     public String getVideoId() {
@@ -94,5 +100,13 @@ public class VideoItem implements Serializable {
 
     public void setPublishedTime(String publishedTime) {
         this.publishedTime = publishedTime;
+    }
+
+    public String getChannelId() {
+        return channelId != null ? channelId : "";
+    }
+
+    public void setChannelId(String channelId) {
+        this.channelId = channelId;
     }
 }

@@ -6,8 +6,8 @@ import android.os.Build;
 import androidx.appcompat.app.AppCompatDelegate;
 import androidx.multidex.MultiDexApplication;
 
+import com.youtubetv.lite44.network.ModernTrustManager;
 import com.youtubetv.lite44.network.TLSSocketFactory;
-import com.youtubetv.lite44.network.TrustAllManager;
 import com.youtubetv.lite44.network.YouTubeApi;
 import com.youtubetv.lite44.util.AppErrorLogger;
 
@@ -42,16 +42,15 @@ public class YouTubeTVApp extends MultiDexApplication {
             System.setProperty("http.maxConnections", "20");
         } catch (Throwable ignored) {}
 
-        // Only override global HttpsURLConnection TLS on Android <= 5.1 (where system CA certs expired);
-        // keep standard system certificate & hostname verification intact on Android 6.0+ (API 23+).
+        // On Android <= 5.1 (API 19-22), enable TLS 1.2 + modern bundled Root CAs (ISRG X1, GTS R1/R4, DigiCert G2)
+        // with real certificate & hostname verification instead of bypassing TLS checks.
         if (Build.VERSION.SDK_INT <= 22) {
             try {
-                TLSSocketFactory tlsSocketFactory = new TLSSocketFactory();
-                TrustAllManager trustAll = new TrustAllManager();
+                ModernTrustManager modernTm = ModernTrustManager.createDefault();
+                TLSSocketFactory tlsSocketFactory = new TLSSocketFactory(new javax.net.ssl.TrustManager[]{modernTm});
                 javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(tlsSocketFactory);
-                javax.net.ssl.HttpsURLConnection.setDefaultHostnameVerifier(trustAll);
             } catch (Exception e) {
-                android.util.Log.e("YouTubeTVApp", "Error configuring global TLS for KitKat", e);
+                android.util.Log.e("YouTubeTVApp", "Error configuring modern TLS for KitKat", e);
             }
         }
 

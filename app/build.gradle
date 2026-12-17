@@ -9,8 +9,8 @@ android {
         applicationId "com.youtubetv.lite44"
         minSdk 19
         targetSdk 32
-        versionCode 64
-        versionName "2.2.0"
+        versionCode 65
+        versionName "2.3.0"
 
         multiDexEnabled true
         vectorDrawables.useSupportLibrary = true
@@ -20,11 +20,26 @@ android {
         }
     }
 
+    signingConfigs {
+        release {
+            def ksPropsFile = rootProject.file("keystore.properties")
+            if (ksPropsFile.exists()) {
+                def props = new Properties()
+                props.load(new FileInputStream(ksPropsFile))
+                storeFile file(props['storeFile'])
+                storePassword props['storePassword']
+                keyAlias props['keyAlias']
+                keyPassword props['keyPassword']
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled true
             shrinkResources true
-            signingConfig signingConfigs.debug
+            def ksPropsFile = rootProject.file("keystore.properties")
+            signingConfig ksPropsFile.exists() ? signingConfigs.release : signingConfigs.debug
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
         debug {

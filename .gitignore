@@ -4,6 +4,9 @@ build/
 app/build/
 captures/
 local.properties
+keystore.properties
+*.jks
+*.keystore
 *.apk
 *.apk.idsig
 *.ap_

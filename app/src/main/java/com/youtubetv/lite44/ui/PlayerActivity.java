@@ -29,6 +29,7 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
@@ -87,13 +88,21 @@ import com.youtubetv.lite44.adapter.SmartTubeCardAdapter;
 import com.youtubetv.lite44.adapter.VideoGridAdapter;
 import com.youtubetv.lite44.db.HistoryDbHelper;
 import com.youtubetv.lite44.model.CaptionTrack;
+import com.youtubetv.lite44.model.CommentItem;
+import com.youtubetv.lite44.model.NextVideoResult;
+import com.youtubetv.lite44.model.SponsorSegment;
 import com.youtubetv.lite44.model.StreamOption;
+import com.youtubetv.lite44.model.VideoChapter;
 import com.youtubetv.lite44.network.OkHttpMediaDataSource;
 import com.youtubetv.lite44.model.VideoItem;
+import com.youtubetv.lite44.network.SponsorBlockClient;
 import com.youtubetv.lite44.network.YouTubeApi;
 import com.youtubetv.lite44.network.YouTubeChunkedDataSource;
+import com.youtubetv.lite44.player.ChapterController;
 import com.youtubetv.lite44.player.KitKatRenderersFactory;
 import com.youtubetv.lite44.player.PlayerTouchMath;
+import com.youtubetv.lite44.player.SponsorSkipController;
+import com.youtubetv.lite44.player.StreamRecoveryManager;
 import com.youtubetv.lite44.util.AppErrorLogger;
 import com.youtubetv.lite44.util.DeviceUtils;
 import com.youtubetv.lite44.util.SleepTimerManager;
@@ -153,6 +162,7 @@ public class PlayerActivity extends AppCompatActivity {
     private View layoutHudTeaser;
     private TextView tvPlayerTitle;
     private TextView tvPlayerChannel;
+    private TextView tvHudChapterBadge;
     private TextView tvHudTechBadge;
     private TextView tvTopClock;
     private TextView tvLiveBadge;
@@ -211,6 +221,15 @@ public class PlayerActivity extends AppCompatActivity {
     private String enrichedPublishDate = "";
     private String enrichedTitle = "";
     private String enrichedChannel = "";
+    private String enrichedChannelId = "";
+    private String enrichedChannelAvatar = "";
+    private String enrichedSubscriberCount = "";
+    private String enrichedDescription = "";
+    private String enrichedLikeCount = "";
+    private String enrichedDislikeCount = "";
+    private final ChapterController chapterController = new ChapterController();
+    private final SponsorSkipController sponsorSkipController = new SponsorSkipController();
+    private final List<CommentItem> topComments = new ArrayList<>();
     private long lastPositionSaveElapsedMs = 0L;
     private volatile long pendingInitialResumePosMs = 0L;
     private int videoLoadGeneration = 0;
@@ -285,6 +304,7 @@ public class PlayerActivity extends AppCompatActivity {
     private ImageView ivPortraitChannelAvatar;
     private TextView tvPortraitChannelName;
     private TextView tvPortraitChannelSubCount;
+    private View layoutPortraitChannelRow;
     private TextView btnPortraitSubscribe;
     private TextView btnPortraitFavorite;
     private TextView btnPortraitWatchLater;
@@ -292,6 +312,8 @@ public class PlayerActivity extends AppCompatActivity {
     private TextView btnPortraitQuality;
     private TextView btnPortraitSpeed;
     private TextView btnPortraitSubtitles;
+    private TextView btnPortraitChapters;
+    private TextView btnPortraitComments;
     private TextView btnPortraitTimer;
     private TextView btnPortraitErrorLog;
     private boolean isSubscribed = false;
@@ -448,6 +470,17 @@ public class PlayerActivity extends AppCompatActivity {
                     }
                 }
                 if (player.isPlaying() || SystemClock.elapsedRealtime() < pendingSeekHoldUntilMs) {
+                    if (!isCurrentLive && player.isPlaying()) {
+                        SponsorSegment skipSeg = sponsorSkipController.checkAndConsumeSkip(pos);
+                        if (skipSeg != null) {
+                            seekToPositionMs(skipSeg.endMs, false);
+                            Toast.makeText(PlayerActivity.this,
+                                    "⏭ SponsorBlock: Đã bỏ qua " + skipSeg.getVietnameseCategoryLabel(),
+                                    Toast.LENGTH_SHORT).show();
+                            pos = skipSeg.endMs;
+                        }
+                    }
+                    updateActiveChapterBadge(pos);
                     updateTimeline(pos, dur);
                     if (!isCurrentLive && dur > 0
                             && SystemClock.elapsedRealtime() - lastPositionSaveElapsedMs >= 10000L) {
@@ -506,9 +539,11 @@ public class PlayerActivity extends AppCompatActivity {
             isAutoAbrEnabled = prefs.getBoolean(KEY_AUTO_ABR, true);
             isUltraLiteMode = DeviceUtils.isUltraLiteModeEnabled(this);
             preferredCodec = prefs.getString(KEY_PREFERRED_CODEC, "AUTO");
-            if ("VP9".equalsIgnoreCase(preferredCodec)) {
+            if ("VP9".equalsIgnoreCase(preferredCodec)
+                    && (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP || !YouTubeApi.isHardwareVp9Supported())) {
                 preferredCodec = "AUTO";
             }
+            sponsorSkipController.setEnabled(prefs.getBoolean(SettingsActivity.KEY_SPONSORBLOCK, true));
             captionSizeSp = prefs.getInt(KEY_CAPTION_SIZE_SP, DeviceUtils.isTv(this) ? 28 : 22);
             YouTubeChunkedDataSource.setUltraLiteMode(isUltraLiteMode);
 
@@ -582,6 +617,7 @@ public class PlayerActivity extends AppCompatActivity {
         layoutHudTeaser = findViewById(R.id.layoutHudTeaser);
         tvPlayerTitle = findViewById(R.id.tvPlayerTitle);
         tvPlayerChannel = findViewById(R.id.tvPlayerChannel);
+        tvHudChapterBadge = findViewById(R.id.tvHudChapterBadge);
         tvHudTechBadge = findViewById(R.id.tvHudTechBadge);
         tvTopClock = findViewById(R.id.tvTopClock);
         tvLiveBadge = findViewById(R.id.tvLiveBadge);
@@ -653,6 +689,7 @@ public class PlayerActivity extends AppCompatActivity {
         ivPortraitChannelAvatar = portraitHeaderView.findViewById(R.id.ivPortraitChannelAvatar);
         tvPortraitChannelName = portraitHeaderView.findViewById(R.id.tvPortraitChannelName);
         tvPortraitChannelSubCount = portraitHeaderView.findViewById(R.id.tvPortraitChannelSubCount);
+        layoutPortraitChannelRow = portraitHeaderView.findViewById(R.id.layoutPortraitChannelRow);
         btnPortraitSubscribe = portraitHeaderView.findViewById(R.id.btnPortraitSubscribe);
         btnPortraitFavorite = portraitHeaderView.findViewById(R.id.btnPortraitFavorite);
         btnPortraitWatchLater = portraitHeaderView.findViewById(R.id.btnPortraitWatchLater);
@@ -660,6 +697,8 @@ public class PlayerActivity extends AppCompatActivity {
         btnPortraitQuality = portraitHeaderView.findViewById(R.id.btnPortraitQuality);
         btnPortraitSpeed = portraitHeaderView.findViewById(R.id.btnPortraitSpeed);
         btnPortraitSubtitles = portraitHeaderView.findViewById(R.id.btnPortraitSubtitles);
+        btnPortraitChapters = portraitHeaderView.findViewById(R.id.btnPortraitChapters);
+        btnPortraitComments = portraitHeaderView.findViewById(R.id.btnPortraitComments);
         btnPortraitTimer = portraitHeaderView.findViewById(R.id.btnPortraitTimer);
         btnPortraitErrorLog = portraitHeaderView.findViewById(R.id.btnPortraitErrorLog);
 
@@ -778,18 +817,24 @@ public class PlayerActivity extends AppCompatActivity {
         if (btnPortraitSubtitles != null) {
             btnPortraitSubtitles.setOnClickListener(v -> showSubtitlesDialog());
         }
+        if (btnPortraitChapters != null) {
+            btnPortraitChapters.setOnClickListener(v -> showChaptersDialog());
+        }
+        if (btnPortraitComments != null) {
+            btnPortraitComments.setOnClickListener(v -> showDescriptionAndCommentsDialog());
+        }
+        if (tvHudChapterBadge != null) {
+            tvHudChapterBadge.setOnClickListener(v -> showChaptersDialog());
+            setupButtonFocusAnimation(tvHudChapterBadge);
+        }
+        if (layoutPortraitChannelRow != null) {
+            layoutPortraitChannelRow.setOnClickListener(v -> openCurrentChannelPage());
+        }
         if (btnPortraitTimer != null) {
             btnPortraitTimer.setOnClickListener(v -> showSleepTimerDialog());
         }
         if (btnPortraitSubscribe != null) {
-            btnPortraitSubscribe.setOnClickListener(v -> {
-                isSubscribed = !isSubscribed;
-                updateSubscribeUi();
-                Toast.makeText(PlayerActivity.this,
-                        isSubscribed ? "✓ Đã đăng ký kênh " + (videoItem != null ? videoItem.getChannelTitle() : "")
-                                : "Đã hủy đăng ký kênh",
-                        Toast.LENGTH_SHORT).show();
-            });
+            btnPortraitSubscribe.setOnClickListener(v -> toggleCurrentChannelSubscription());
         }
         if (btnPortraitErrorLog != null) {
             btnPortraitErrorLog.setOnClickListener(v -> {
@@ -812,7 +857,7 @@ public class PlayerActivity extends AppCompatActivity {
             });
         }
         if (ivHudChannelAvatar != null) {
-            ivHudChannelAvatar.setOnClickListener(v -> showVideoInfoDialog());
+            ivHudChannelAvatar.setOnClickListener(v -> openCurrentChannelPage());
         }
         if (btnHudLike != null) {
             btnHudLike.setOnClickListener(v -> {
@@ -1068,6 +1113,157 @@ public class PlayerActivity extends AppCompatActivity {
         });
     }
 
+    private void updateActiveChapterBadge(long positionMs) {
+        if (tvHudChapterBadge == null) return;
+        if (!chapterController.hasChapters()) {
+            tvHudChapterBadge.setVisibility(View.GONE);
+            return;
+        }
+        VideoChapter active = chapterController.getActiveChapter(positionMs);
+        if (active != null && !active.title.isEmpty()) {
+            tvHudChapterBadge.setText("📑 " + active.title);
+            tvHudChapterBadge.setVisibility(View.VISIBLE);
+        } else {
+            tvHudChapterBadge.setVisibility(View.GONE);
+        }
+    }
+
+    private void showChaptersDialog() {
+        List<VideoChapter> list = chapterController.getChapters();
+        if (list.isEmpty()) {
+            Toast.makeText(this, "Video này không có mốc chương (Chapters)", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        long curPos = player != null ? Math.max(0L, player.getCurrentPosition()) : 0L;
+        int activeIdx = chapterController.findActiveChapterIndex(curPos);
+        String[] labels = new String[list.size()];
+        for (int i = 0; i < list.size(); i++) {
+            VideoChapter c = list.get(i);
+            labels[i] = stringForTime(c.startMs) + "  •  " + c.title + (i == activeIdx ? "  ✓" : "");
+        }
+        showManagedDialog(new AlertDialog.Builder(this, R.style.DarkAlertDialog)
+                .setTitle("📑 Chương video (Chapters)")
+                .setSingleChoiceItems(labels, Math.max(0, activeIdx), (d, which) -> {
+                    d.dismiss();
+                    if (which >= 0 && which < list.size()) {
+                        seekToPositionMs(list.get(which).startMs, true);
+                    }
+                    scheduleHideHud();
+                })
+                .setNegativeButton("Đóng", (d, w) -> d.dismiss())
+                .create());
+    }
+
+    private void showDescriptionAndCommentsDialog() {
+        StringBuilder sb = new StringBuilder();
+        String title = tvPlayerTitle != null ? String.valueOf(tvPlayerTitle.getText()) : "";
+        sb.append(title).append("\n");
+        if (!enrichedLikeCount.isEmpty() || !enrichedDislikeCount.isEmpty()) {
+            sb.append("👍 ").append(enrichedLikeCount.isEmpty() ? "--" : enrichedLikeCount);
+            if (!enrichedDislikeCount.isEmpty()) {
+                sb.append("   •   👎 ").append(enrichedDislikeCount);
+            }
+            sb.append("\n");
+        }
+        if (!enrichedDescription.isEmpty()) {
+            sb.append("\n── MÔ TẢ VIDEO ──\n");
+            sb.append(enrichedDescription.length() > 1600
+                    ? enrichedDescription.substring(0, 1600) + "..."
+                    : enrichedDescription);
+            sb.append("\n");
+        }
+        if (!topComments.isEmpty()) {
+            sb.append("\n── BÌNH LUẬN NỔI BẬT ──\n");
+            int max = Math.min(8, topComments.size());
+            for (int i = 0; i < max; i++) {
+                CommentItem c = topComments.get(i);
+                sb.append("\n• ").append(c.author);
+                if (!c.publishedTime.isEmpty()) sb.append(" (").append(c.publishedTime).append(")");
+                if (!c.likeCount.isEmpty()) sb.append("  👍 ").append(c.likeCount);
+                sb.append("\n  ").append(c.text).append("\n");
+            }
+        } else if (enrichedDescription.isEmpty()) {
+            sb.append("\nChưa có mô tả hoặc bình luận cho video này.");
+        }
+
+        ScrollView scrollView = new ScrollView(this);
+        scrollView.setFocusable(true);
+        scrollView.setFocusableInTouchMode(true);
+        TextView tv = new TextView(this);
+        int pad = dpToPx(16);
+        tv.setPadding(pad, pad, pad, pad);
+        tv.setTextColor(Color.parseColor("#EAECEF"));
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        tv.setLineSpacing(4f, 1.0f);
+        tv.setText(sb.toString());
+        scrollView.addView(tv);
+
+        showManagedDialog(new AlertDialog.Builder(this, R.style.DarkAlertDialog)
+                .setTitle("📝 Mô tả & Bình luận")
+                .setView(scrollView)
+                .setPositiveButton("Đóng", (d, w) -> d.dismiss())
+                .create());
+    }
+
+    private void openCurrentChannelPage() {
+        String cid = !enrichedChannelId.isEmpty() ? enrichedChannelId
+                : (videoItem != null ? videoItem.getChannelId() : "");
+        String cTitle = !enrichedChannel.isEmpty() ? enrichedChannel
+                : (videoItem != null ? videoItem.getChannelTitle() : "");
+        String cAvatar = !enrichedChannelAvatar.isEmpty() ? enrichedChannelAvatar
+                : (videoItem != null ? videoItem.getChannelAvatarUrl() : "");
+        if (cid.isEmpty() && cTitle.isEmpty()) {
+            Toast.makeText(this, "Chưa có thông tin kênh của video này", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ChannelActivity.start(this, cid, cTitle, cAvatar, enrichedSubscriberCount);
+    }
+
+    private void refreshChannelSubscriptionStateAsync() {
+        final String cid = !enrichedChannelId.isEmpty() ? enrichedChannelId
+                : (videoItem != null ? videoItem.getChannelId() : "");
+        if (cid.isEmpty() || dbExecutor.isShutdown()) return;
+        final int loadGen = videoLoadGeneration;
+        dbExecutor.execute(() -> {
+            final boolean sub = HistoryDbHelper.getInstance(PlayerActivity.this).isSubscribed(cid);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || loadGen != videoLoadGeneration) return;
+                isSubscribed = sub;
+                updateSubscribeUi();
+            });
+        });
+    }
+
+    private void toggleCurrentChannelSubscription() {
+        final String cid = !enrichedChannelId.isEmpty() ? enrichedChannelId
+                : (videoItem != null ? videoItem.getChannelId() : "");
+        final String cTitle = !enrichedChannel.isEmpty() ? enrichedChannel
+                : (videoItem != null ? videoItem.getChannelTitle() : "");
+        final String cAvatar = !enrichedChannelAvatar.isEmpty() ? enrichedChannelAvatar
+                : (videoItem != null ? videoItem.getChannelAvatarUrl() : "");
+        if (cid.isEmpty()) {
+            isSubscribed = !isSubscribed;
+            updateSubscribeUi();
+            Toast.makeText(this, isSubscribed ? "✓ Đã đăng ký kênh " + cTitle : "Đã hủy đăng ký kênh",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (dbExecutor.isShutdown()) return;
+        final int loadGen = videoLoadGeneration;
+        dbExecutor.execute(() -> {
+            final boolean added = HistoryDbHelper.getInstance(PlayerActivity.this)
+                    .toggleSubscription(cid, cTitle, cAvatar, enrichedSubscriberCount);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || loadGen != videoLoadGeneration) return;
+                isSubscribed = added;
+                updateSubscribeUi();
+                Toast.makeText(PlayerActivity.this,
+                        added ? "✓ Đã đăng ký kênh " + cTitle : "Đã hủy đăng ký kênh",
+                        Toast.LENGTH_SHORT).show();
+            });
+        });
+    }
+
     private void showVideoInfoDialog() {
         String title = tvPlayerTitle != null ? String.valueOf(tvPlayerTitle.getText()) : "";
         String meta = tvPlayerChannel != null ? String.valueOf(tvPlayerChannel.getText()) : "";
@@ -1080,14 +1276,34 @@ public class PlayerActivity extends AppCompatActivity {
                     + " • itag " + opt.getItag()
                     + " • Nguồn: " + client;
         }
-        String message = "Tiêu đề: " + title + "\n\n"
-                + "Thông tin: " + meta + "\n\n"
-                + "Luồng phát: " + streamInfo;
-        showManagedDialog(new AlertDialog.Builder(this, R.style.DarkAlertDialog)
+        StringBuilder msg = new StringBuilder();
+        msg.append("Tiêu đề: ").append(title).append("\n\n");
+        msg.append("Thông tin: ").append(meta);
+        if (!enrichedLikeCount.isEmpty() || !enrichedDislikeCount.isEmpty()) {
+            msg.append("\nĐánh giá: 👍 ").append(enrichedLikeCount.isEmpty() ? "--" : enrichedLikeCount);
+            if (!enrichedDislikeCount.isEmpty()) {
+                msg.append("  •  👎 ").append(enrichedDislikeCount);
+            }
+        }
+        msg.append("\n\nLuồng phát: ").append(streamInfo);
+        if (chapterController.hasChapters()) {
+            msg.append("\nMốc chương: ").append(chapterController.getChapters().size()).append(" chương");
+        }
+        if (!sponsorSkipController.getSegments().isEmpty()) {
+            msg.append("\nSponsorBlock: ").append(sponsorSkipController.getSegments().size()).append(" đoạn bỏ qua");
+        }
+
+        AlertDialog.Builder b = new AlertDialog.Builder(this, R.style.DarkAlertDialog)
                 .setTitle("ℹ Chi tiết video & luồng phát")
-                .setMessage(message)
+                .setMessage(msg.toString())
                 .setPositiveButton("Đóng", (d, w) -> d.dismiss())
-                .create());
+                .setNegativeButton("📝 Mô tả & Bình luận", (d, w) -> showDescriptionAndCommentsDialog());
+        if (chapterController.hasChapters()) {
+            b.setNeutralButton("📑 Chương (" + chapterController.getChapters().size() + ")", (d, w) -> showChaptersDialog());
+        } else {
+            b.setNeutralButton("📺 Xem kênh", (d, w) -> openCurrentChannelPage());
+        }
+        showManagedDialog(b.create());
     }
 
     private void showManagedDialog(AlertDialog dialog) {
@@ -1833,6 +2049,17 @@ public class PlayerActivity extends AppCompatActivity {
         this.enrichedPublishDate = "";
         this.enrichedTitle = "";
         this.enrichedChannel = "";
+        this.enrichedChannelId = newVideo.getChannelId();
+        this.enrichedChannelAvatar = newVideo.getChannelAvatarUrl();
+        this.enrichedSubscriberCount = "";
+        this.enrichedDescription = "";
+        this.enrichedLikeCount = "";
+        this.enrichedDislikeCount = "";
+        this.chapterController.clear();
+        this.sponsorSkipController.reset();
+        this.topComments.clear();
+        if (tvHudChapterBadge != null) tvHudChapterBadge.setVisibility(View.GONE);
+        if (btnPortraitChapters != null) btnPortraitChapters.setVisibility(View.GONE);
         decoderAttemptGeneration++;
         http403TriedClients.clear();
         http403TraceLines.clear();
@@ -1888,14 +2115,21 @@ public class PlayerActivity extends AppCompatActivity {
         applyDecoderPolicyToRenderersFactory();
 
         trackSelector = new DefaultTrackSelector(this);
-        trackSelector.setParameters(
-                trackSelector.buildUponParameters()
-                        .clearViewportSizeConstraints()
-                        .setPreferredVideoMimeType(MimeTypes.VIDEO_H264)
-                        .setAllowVideoMixedMimeTypeAdaptiveness(false)
-                        .setAllowVideoNonSeamlessAdaptiveness(true)
-                        .setExceedVideoConstraintsIfNecessary(true)
-                        .setExceedRendererCapabilitiesIfNecessary(true));
+        boolean allowVp9Hardware = "VP9".equalsIgnoreCase(preferredCodec)
+                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP
+                && YouTubeApi.isHardwareVp9Supported();
+        DefaultTrackSelector.ParametersBuilder tsBuilder = trackSelector.buildUponParameters()
+                .clearViewportSizeConstraints()
+                .setAllowVideoMixedMimeTypeAdaptiveness(false)
+                .setAllowVideoNonSeamlessAdaptiveness(true)
+                .setExceedVideoConstraintsIfNecessary(true)
+                .setExceedRendererCapabilitiesIfNecessary(true);
+        if (!allowVp9Hardware) {
+            tsBuilder.setPreferredVideoMimeType(MimeTypes.VIDEO_H264);
+        } else {
+            tsBuilder.setPreferredVideoMimeType(MimeTypes.VIDEO_VP9);
+        }
+        trackSelector.setParameters(tsBuilder);
 
         // LoadControl calibrated for Android 4.4 KitKat Smart TVs & 512MB RAM TV Boxes:
         int targetBufferBytes = isUltraLiteMode ? 3 * 1024 * 1024 : 6 * 1024 * 1024;
@@ -1946,9 +2180,9 @@ public class PlayerActivity extends AppCompatActivity {
                     .setInitialBitrateEstimate(8000000)
                     .build();
 
-            // Base HttpDataSource with Conscrypt TLS 1.3/1.2 (KitKat API 19), keep-alive and connection pool
+            // Dedicated uncached OkHttpClient for ExoPlayer video/audio media streaming
             okHttpDataSourceFactory = new OkHttpMediaDataSource.Factory(
-                    YouTubeApi.getInstance().getOkHttpClient(),
+                    YouTubeApi.getInstance().getMediaOkHttpClient(),
                     YouTubeApi.IOS_PRODUCER_USER_AGENT);
             okHttpDataSourceFactory.setTransferListener(bandwidthMeter);
 
@@ -2271,50 +2505,19 @@ public class PlayerActivity extends AppCompatActivity {
 
     public static boolean isPlaybackCodecError(
             PlaybackException error, int errorCode, boolean codecErrObserved) {
-        if (errorCode >= 2000 && errorCode < 4000) {
-            // Error codes 2000-3999 are strictly I/O and Parsing errors, never codec errors
-            return false;
-        }
-        if (errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
-                || errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED
-                || errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED
-                || errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES
-                || errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED) {
-            return true;
-        }
-        if (KitKatRenderersFactory.isDecoderOrCodecException(error)) {
-            return true;
-        }
-        return codecErrObserved;
+        return StreamRecoveryManager.isPlaybackCodecError(error, errorCode, codecErrObserved);
     }
 
     public static int findHttpResponseStatusCode(Throwable throwable) {
-        Throwable current = throwable;
-        int depth = 0;
-        while (current != null && depth < 12) {
-            if (current instanceof HttpDataSource.InvalidResponseCodeException) {
-                return ((HttpDataSource.InvalidResponseCodeException) current).responseCode;
-            }
-            current = current.getCause();
-            depth++;
-        }
-        return -1;
+        return StreamRecoveryManager.findHttpResponseStatusCode(throwable);
     }
 
     public static boolean hasHttpResponseStatusError(Throwable throwable) {
-        return findHttpResponseStatusCode(throwable) > 0;
+        return StreamRecoveryManager.hasHttpResponseStatusError(throwable);
     }
 
     public static String detectClientTagFromUrl(String url) {
-        if (url == null) return "UNK";
-        if (url.contains("c=TVHTML5") || url.contains("/c/TVHTML5/")) return "TV";
-        if (url.contains("c=IOS_PRODUCER") || url.contains("/c/IOS_PRODUCER/")) return "IOSP";
-        if (url.contains("c=ANDROID_VR") || url.contains("/c/ANDROID_VR/")) return "VR";
-        if (url.contains("c=ANDROID") || url.contains("/c/ANDROID/")) return "AND";
-        if (url.contains("c=IOS") || url.contains("/c/IOS/")) return "IOS";
-        if (url.contains("c=VISIONOS") || url.contains("/c/VISIONOS/")) return "VIS";
-        if (!url.contains("googlevideo.com")) return "PROXY";
-        return "WEB";
+        return StreamRecoveryManager.detectClientTagFromUrl(url);
     }
 
     public static String formatDiagnosticReason(
@@ -2323,7 +2526,7 @@ public class PlayerActivity extends AppCompatActivity {
             boolean isCodecError,
             String failedCodec,
             Throwable cause) {
-        return formatDiagnosticReason(qualityLabel, errorCode, isCodecError, failedCodec, cause, null);
+        return StreamRecoveryManager.formatDiagnosticReason(qualityLabel, errorCode, isCodecError, failedCodec, cause, null);
     }
 
     public static String formatDiagnosticReason(
@@ -2333,39 +2536,7 @@ public class PlayerActivity extends AppCompatActivity {
             String failedCodec,
             Throwable cause,
             String streamUrl) {
-        String safeQuality = (qualityLabel != null && !qualityLabel.isEmpty()) ? qualityLabel : "AUTO";
-        if (isCodecError) {
-            String codecShort = (failedCodec != null && !failedCodec.isEmpty()) ? failedCodec : "codec";
-            return safeQuality + ":" + codecShort + "/" + errorCode;
-        }
-        int httpStatus = findHttpResponseStatusCode(cause);
-        if (httpStatus > 0) {
-            String clientSuffix = (streamUrl != null && !streamUrl.isEmpty())
-                    ? "[" + detectClientTagFromUrl(streamUrl) + "]"
-                    : "";
-            return safeQuality + ":HTTP" + httpStatus + "/" + errorCode + clientSuffix;
-        }
-        return safeQuality + ":" + classifyNonCodecErrorTag(errorCode) + "/" + errorCode;
-    }
-
-    private static String classifyNonCodecErrorTag(int errorCode) {
-        if (errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
-                || errorCode == PlaybackException.ERROR_CODE_TIMEOUT) {
-            return "timeout";
-        }
-        if (errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED) {
-            return "net";
-        }
-        if (errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE) {
-            return "range";
-        }
-        if (errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) {
-            return "http";
-        }
-        if (errorCode >= 3000 && errorCode < 4000) {
-            return "parse";
-        }
-        return (errorCode >= 2000 && errorCode < 3000) ? "io" : "err";
+        return StreamRecoveryManager.formatDiagnosticReason(qualityLabel, errorCode, isCodecError, failedCodec, cause, streamUrl);
     }
 
     private void resetCodecRecoveryForCurrentOption(boolean clearDiagnostics) {
@@ -2425,95 +2596,21 @@ public class PlayerActivity extends AppCompatActivity {
         }, delayMs);
     }
 
-    /**
-     * Build the ordered list of remaining candidate clients for HTTP 403 recovery,
-     * excluding the failed client and any client already tried for this video.
-     */
     public static List<String> buildRemaining403RecoveryClients(
             String failedClientRaw,
             Collection<String> alreadyTriedRaw) {
-        Set<String> excluded = new HashSet<>();
-        String failed = YouTubeApi.normalizeClientName(failedClientRaw);
-        if (!failed.isEmpty()) {
-            excluded.add(failed);
-        }
-        if (alreadyTriedRaw != null) {
-            for (String item : alreadyTriedRaw) {
-                String norm = YouTubeApi.normalizeClientName(item);
-                if (!norm.isEmpty()) {
-                    excluded.add(norm);
-                }
-            }
-        }
-        List<String> queue = new ArrayList<>();
-        String[] candidates = {
-                YouTubeApi.IOS_PRODUCER_CLIENT_NAME,
-                YouTubeApi.VISIONOS_CLIENT_NAME,
-                YouTubeApi.ANDROID_VR_CLIENT_NAME,
-                YouTubeApi.IOS_CLIENT_NAME
-        };
-        for (String c : candidates) {
-            if (!excluded.contains(c)) {
-                queue.add(c);
-            }
-        }
-        if (!excluded.contains("PIPED")) {
-            queue.add("PIPED");
-        }
-        return queue;
+        return StreamRecoveryManager.buildRemaining403RecoveryClients(failedClientRaw, alreadyTriedRaw);
     }
 
-    /**
-     * Verify whether a recovered client's stream list actually supplies the target
-     * resolution (e.g., 720p/1080p/480p H.264) before accepting it.
-     */
     public static boolean hasMatchingResolutionOption(
             List<StreamOption> options,
             String targetQualityLabel,
             boolean requireH264) {
-        if (options == null || options.isEmpty()) {
-            return false;
-        }
-        if (targetQualityLabel == null || targetQualityLabel.trim().isEmpty()
-                || "AUTO".equalsIgnoreCase(targetQualityLabel.trim())) {
-            return true;
-        }
-        int targetHeight = YouTubeApi.extractResolutionHeight(targetQualityLabel);
-        if (targetHeight <= 0) {
-            return true;
-        }
-        for (StreamOption opt : options) {
-            if (opt == null || opt.isLive()) {
-                continue;
-            }
-            if (requireH264 && !opt.isH264()) {
-                continue;
-            }
-            int optHeight = opt.getHeight() > 0
-                    ? opt.getHeight()
-                    : YouTubeApi.extractResolutionHeight(opt.getQualityLabel());
-            if (optHeight == targetHeight) {
-                return true;
-            }
-        }
-        return false;
+        return StreamRecoveryManager.hasMatchingResolutionOption(options, targetQualityLabel, requireH264);
     }
 
     private static int getMaxStreamHeight(List<StreamOption> options) {
-        int maxH = 0;
-        if (options == null) {
-            return 0;
-        }
-        for (StreamOption opt : options) {
-            if (opt == null) continue;
-            int h = opt.getHeight() > 0
-                    ? opt.getHeight()
-                    : YouTubeApi.extractResolutionHeight(opt.getQualityLabel());
-            if (h > maxH) {
-                maxH = h;
-            }
-        }
-        return maxH;
+        return StreamRecoveryManager.getMaxStreamHeight(options);
     }
 
     private static String detectEffectiveClientName(
@@ -2521,36 +2618,11 @@ public class PlayerActivity extends AppCompatActivity {
             String fallbackHlsUrl,
             String apiSourceClient,
             boolean bypassHls) {
-        if (opt != null) {
-            if (!bypassHls && opt.getItag() != 18 && opt.getItag() != 36) {
-                String hls = (opt.getHlsUrl() != null && !opt.getHlsUrl().trim().isEmpty())
-                        ? opt.getHlsUrl() : fallbackHlsUrl;
-                if (hls != null && !hls.trim().isEmpty()) {
-                    String hlsTag = detectClientTagFromUrl(hls);
-                    if (!"UNK".equals(hlsTag) && !"WEB".equals(hlsTag)) {
-                        return YouTubeApi.normalizeClientName(hlsTag);
-                    }
-                }
-            }
-            String urlTag = detectClientTagFromUrl(opt.getVideoUrl());
-            if (!"UNK".equals(urlTag) && !"WEB".equals(urlTag)) {
-                return YouTubeApi.normalizeClientName(urlTag);
-            }
-        }
-        String normSource = YouTubeApi.normalizeClientName(apiSourceClient);
-        return !normSource.isEmpty() ? normSource : "UNKNOWN";
+        return StreamRecoveryManager.detectEffectiveClientName(opt, fallbackHlsUrl, apiSourceClient, bypassHls);
     }
 
     private static String joinDiagnosticsLines(List<String> lines) {
-        if (lines == null || lines.isEmpty()) {
-            return "";
-        }
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < lines.size(); i++) {
-            if (i > 0) sb.append('\n');
-            sb.append(lines.get(i));
-        }
-        return sb.toString();
+        return StreamRecoveryManager.joinDiagnosticsLines(lines);
     }
 
     /**
@@ -2989,7 +3061,8 @@ public class PlayerActivity extends AppCompatActivity {
                             SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
                             isAutoAbrEnabled = prefs.getBoolean(KEY_AUTO_ABR, true);
                             preferredCodec = prefs.getString(KEY_PREFERRED_CODEC, "AUTO");
-                            if ("VP9".equalsIgnoreCase(preferredCodec)) {
+                            if ("VP9".equalsIgnoreCase(preferredCodec)
+                                    && (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP || !YouTubeApi.isHardwareVp9Supported())) {
                                 preferredCodec = "AUTO";
                             }
                             String rawPreferred = prefs.getString(KEY_PREFERRED_QUALITY, "AUTO");
@@ -3075,11 +3148,51 @@ public class PlayerActivity extends AppCompatActivity {
     private void loadRelatedVideos() {
         if (videoItem == null) return;
         final int loadGen = videoLoadGeneration;
-        YouTubeApi.getInstance().getRelatedVideos(videoItem, new YouTubeApi.ApiCallback<List<VideoItem>>() {
+        final String vid = videoItem.getVideoId();
+        refreshChannelSubscriptionStateAsync();
+
+        // Single fast InnerTube /next call for related videos, chapters, description, channelId, subscriber count & comments
+        YouTubeApi.getInstance().getNextVideoDetails(videoItem, new YouTubeApi.ApiCallback<NextVideoResult>() {
             @Override
-            public void onSuccess(List<VideoItem> result) {
-                if (isFinishing() || isDestroyed() || result == null || loadGen != videoLoadGeneration)
+            public void onSuccess(NextVideoResult next) {
+                if (isFinishing() || isDestroyed() || next == null || loadGen != videoLoadGeneration)
                     return;
+
+                if (!next.channelId.isEmpty()) {
+                    enrichedChannelId = next.channelId;
+                    if (videoItem != null && videoItem.getChannelId().isEmpty()) {
+                        videoItem.setChannelId(next.channelId);
+                    }
+                    refreshChannelSubscriptionStateAsync();
+                }
+                if (!next.channelTitle.isEmpty()) enrichedChannel = next.channelTitle;
+                if (!next.channelAvatarUrl.isEmpty()) {
+                    enrichedChannelAvatar = next.channelAvatarUrl;
+                    if (videoItem != null && videoItem.getChannelAvatarUrl().isEmpty()) {
+                        videoItem.setChannelAvatarUrl(next.channelAvatarUrl);
+                    }
+                    loadHudChannelAvatar();
+                }
+                if (!next.subscriberCountText.isEmpty()) enrichedSubscriberCount = next.subscriberCountText;
+                if (!next.likeCountText.isEmpty()) enrichedLikeCount = next.likeCountText;
+                if (!next.description.isEmpty()) enrichedDescription = next.description;
+
+                topComments.clear();
+                topComments.addAll(next.topComments);
+
+                chapterController.setChapters(next.chapters);
+                if (btnPortraitChapters != null) {
+                    btnPortraitChapters.setVisibility(chapterController.hasChapters() ? View.VISIBLE : View.GONE);
+                    if (chapterController.hasChapters()) {
+                        btnPortraitChapters.setText("📑 Chương (" + chapterController.getChapters().size() + ")");
+                    }
+                }
+                if (player != null) {
+                    updateActiveChapterBadge(Math.max(0L, player.getCurrentPosition()));
+                }
+                bindPortraitDetails();
+
+                List<VideoItem> result = next.relatedVideos;
                 relatedVideosList.clear();
                 relatedVideosList.addAll(result);
 
@@ -3125,9 +3238,34 @@ public class PlayerActivity extends AppCompatActivity {
 
             @Override
             public void onError(String error) {
-                Log.e(TAG, "Error loading related videos: " + error);
+                Log.e(TAG, "Error loading /next details: " + error);
             }
         });
+
+        // SponsorBlock & Return YouTube Dislike (lightweight opt-in background lookups)
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        if (prefs.getBoolean(SettingsActivity.KEY_SPONSORBLOCK, true)) {
+            sponsorSkipController.setEnabled(true);
+            SponsorBlockClient.fetchSegments(vid, segments -> runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || loadGen != videoLoadGeneration) return;
+                sponsorSkipController.setSegments(segments);
+            }));
+        } else {
+            sponsorSkipController.setEnabled(false);
+            sponsorSkipController.reset();
+        }
+        if (prefs.getBoolean(SettingsActivity.KEY_SHOW_DISLIKES, true)) {
+            SponsorBlockClient.fetchDislikeVotes(vid, votes -> runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || loadGen != videoLoadGeneration || votes == null) return;
+                if (votes.dislikes > 0L) {
+                    enrichedDislikeCount = SponsorBlockClient.formatCompactCount(votes.dislikes);
+                }
+                if (enrichedLikeCount.isEmpty() && votes.likes > 0L) {
+                    enrichedLikeCount = SponsorBlockClient.formatCompactCount(votes.likes);
+                }
+                bindPortraitDetails();
+            }));
+        }
     }
 
     private void playCurrentOption(long seekPositionMs) {
@@ -5009,6 +5147,11 @@ public class PlayerActivity extends AppCompatActivity {
             String views = !enrichedViewCountText.isEmpty() ? enrichedViewCountText : videoItem.getViewCount();
             String pub = !enrichedPublishDate.isEmpty() ? enrichedPublishDate : videoItem.getPublishedTime();
             String meta = formatPlayerMetaLine("", views, pub);
+            if (!enrichedLikeCount.isEmpty() || !enrichedDislikeCount.isEmpty()) {
+                String votes = "👍 " + (enrichedLikeCount.isEmpty() ? "--" : enrichedLikeCount)
+                        + (!enrichedDislikeCount.isEmpty() ? " • 👎 " + enrichedDislikeCount : "");
+                meta = meta.isEmpty() ? votes : (meta + " • " + votes);
+            }
             if (meta.isEmpty()) {
                 meta = "YouTube Video";
             }
@@ -5019,10 +5162,12 @@ public class PlayerActivity extends AppCompatActivity {
             tvPortraitChannelName.setText(displayChannel);
         }
         if (tvPortraitChannelSubCount != null) {
-            tvPortraitChannelSubCount.setText("Kênh chính thức • Đã xác minh");
+            tvPortraitChannelSubCount.setText(!enrichedSubscriberCount.isEmpty()
+                    ? enrichedSubscriberCount + " • Bấm xem kênh"
+                    : "Bấm để xem trang kênh");
         }
         if (ivPortraitChannelAvatar != null) {
-            String avatarUrl = videoItem.getChannelAvatarUrl();
+            String avatarUrl = !enrichedChannelAvatar.isEmpty() ? enrichedChannelAvatar : videoItem.getChannelAvatarUrl();
             if (avatarUrl != null && !avatarUrl.isEmpty()) {
                 try {
                     Glide.with(this)

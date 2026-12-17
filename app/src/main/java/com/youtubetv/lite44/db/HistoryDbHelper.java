@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.util.Log;
 
+import com.youtubetv.lite44.model.ChannelItem;
 import com.youtubetv.lite44.model.VideoItem;
 
 import java.util.ArrayList;
@@ -15,7 +16,7 @@ import java.util.List;
 public class HistoryDbHelper extends SQLiteOpenHelper {
     private static final String TAG = "HistoryDbHelper";
     private static final String DATABASE_NAME = "youtubetv_lite.db";
-    private static final int DATABASE_VERSION = 5;
+    private static final int DATABASE_VERSION = 6;
     private static final int MAX_HISTORY_ROWS = 500;
 
     public static final String TABLE_HISTORY = "watch_history";
@@ -23,6 +24,7 @@ public class HistoryDbHelper extends SQLiteOpenHelper {
     public static final String COL_VIDEO_ID = "video_id";
     public static final String COL_TITLE = "title";
     public static final String COL_CHANNEL_TITLE = "channel_title";
+    public static final String COL_CHANNEL_ID = "channel_id";
     public static final String COL_THUMBNAIL_URL = "thumbnail_url";
     public static final String COL_DURATION = "duration";
     public static final String COL_VIEW_COUNT = "view_count";
@@ -35,7 +37,10 @@ public class HistoryDbHelper extends SQLiteOpenHelper {
 
     public static final String TABLE_FAVORITES = "favorites";
     public static final String TABLE_WATCH_LATER = "watch_later";
+    public static final String TABLE_SUBSCRIPTIONS = "subscriptions";
     public static final String COL_FAV_ADDED_AT = "added_at";
+    public static final String COL_SUBSCRIBER_COUNT = "subscriber_count";
+    public static final String COL_SUBSCRIBED_AT = "subscribed_at";
 
     private static HistoryDbHelper instance;
 
@@ -61,6 +66,7 @@ public class HistoryDbHelper extends SQLiteOpenHelper {
                 + COL_VIDEO_ID + " TEXT UNIQUE, "
                 + COL_TITLE + " TEXT, "
                 + COL_CHANNEL_TITLE + " TEXT, "
+                + COL_CHANNEL_ID + " TEXT DEFAULT '', "
                 + COL_THUMBNAIL_URL + " TEXT, "
                 + COL_DURATION + " TEXT, "
                 + COL_VIEW_COUNT + " TEXT, "
@@ -77,6 +83,7 @@ public class HistoryDbHelper extends SQLiteOpenHelper {
                 + COL_VIDEO_ID + " TEXT UNIQUE, "
                 + COL_TITLE + " TEXT, "
                 + COL_CHANNEL_TITLE + " TEXT, "
+                + COL_CHANNEL_ID + " TEXT DEFAULT '', "
                 + COL_THUMBNAIL_URL + " TEXT, "
                 + COL_DURATION + " TEXT, "
                 + COL_VIEW_COUNT + " TEXT, "
@@ -85,6 +92,7 @@ public class HistoryDbHelper extends SQLiteOpenHelper {
                 + COL_FAV_ADDED_AT + " INTEGER);";
         db.execSQL(createFavTable);
         createWatchLaterTable(db);
+        createSubscriptionsTable(db);
         createIndexes(db);
     }
 
@@ -94,6 +102,7 @@ public class HistoryDbHelper extends SQLiteOpenHelper {
                 + COL_VIDEO_ID + " TEXT UNIQUE, "
                 + COL_TITLE + " TEXT, "
                 + COL_CHANNEL_TITLE + " TEXT, "
+                + COL_CHANNEL_ID + " TEXT DEFAULT '', "
                 + COL_THUMBNAIL_URL + " TEXT, "
                 + COL_DURATION + " TEXT, "
                 + COL_VIEW_COUNT + " TEXT, "
@@ -101,6 +110,17 @@ public class HistoryDbHelper extends SQLiteOpenHelper {
                 + COL_PUBLISHED_TIME + " TEXT DEFAULT '', "
                 + COL_FAV_ADDED_AT + " INTEGER);";
         db.execSQL(createWatchLater);
+    }
+
+    private void createSubscriptionsTable(SQLiteDatabase db) {
+        String createSubs = "CREATE TABLE IF NOT EXISTS " + TABLE_SUBSCRIPTIONS + " ("
+                + COL_ID + " INTEGER PRIMARY KEY AUTOINCREMENT, "
+                + COL_CHANNEL_ID + " TEXT UNIQUE, "
+                + COL_CHANNEL_TITLE + " TEXT, "
+                + COL_CHANNEL_AVATAR + " TEXT DEFAULT '', "
+                + COL_SUBSCRIBER_COUNT + " TEXT DEFAULT '', "
+                + COL_SUBSCRIBED_AT + " INTEGER);";
+        db.execSQL(createSubs);
     }
 
     private void createIndexes(SQLiteDatabase db) {
@@ -112,6 +132,8 @@ public class HistoryDbHelper extends SQLiteOpenHelper {
                 + TABLE_FAVORITES + " (" + COL_FAV_ADDED_AT + " DESC)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_watch_later_added ON "
                 + TABLE_WATCH_LATER + " (" + COL_FAV_ADDED_AT + " DESC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_subscriptions_added ON "
+                + TABLE_SUBSCRIPTIONS + " (" + COL_SUBSCRIBED_AT + " DESC)");
     }
 
     private boolean hasColumn(SQLiteDatabase db, String table, String column) {
@@ -176,6 +198,18 @@ public class HistoryDbHelper extends SQLiteOpenHelper {
                 db.execSQL("ALTER TABLE " + TABLE_FAVORITES + " ADD COLUMN " + COL_PUBLISHED_TIME + " TEXT DEFAULT ''");
             }
             createWatchLaterTable(db);
+        }
+        if (oldVersion < 6) {
+            if (!hasColumn(db, TABLE_HISTORY, COL_CHANNEL_ID)) {
+                db.execSQL("ALTER TABLE " + TABLE_HISTORY + " ADD COLUMN " + COL_CHANNEL_ID + " TEXT DEFAULT ''");
+            }
+            if (!hasColumn(db, TABLE_FAVORITES, COL_CHANNEL_ID)) {
+                db.execSQL("ALTER TABLE " + TABLE_FAVORITES + " ADD COLUMN " + COL_CHANNEL_ID + " TEXT DEFAULT ''");
+            }
+            if (!hasColumn(db, TABLE_WATCH_LATER, COL_CHANNEL_ID)) {
+                db.execSQL("ALTER TABLE " + TABLE_WATCH_LATER + " ADD COLUMN " + COL_CHANNEL_ID + " TEXT DEFAULT ''");
+            }
+            createSubscriptionsTable(db);
             createIndexes(db);
         }
     }
@@ -200,6 +234,7 @@ public class HistoryDbHelper extends SQLiteOpenHelper {
             ContentValues values = new ContentValues();
             values.put(COL_TITLE, item.getTitle());
             values.put(COL_CHANNEL_TITLE, item.getChannelTitle());
+            values.put(COL_CHANNEL_ID, item.getChannelId());
             values.put(COL_THUMBNAIL_URL, item.getThumbnailUrl());
             values.put(COL_DURATION, item.getDuration());
             values.put(COL_VIEW_COUNT, item.getViewCount());
@@ -237,23 +272,17 @@ public class HistoryDbHelper extends SQLiteOpenHelper {
         try {
             SQLiteDatabase db = this.getReadableDatabase();
             cursor = db.query(TABLE_HISTORY,
-                    new String[]{COL_VIDEO_ID, COL_TITLE, COL_CHANNEL_TITLE, COL_THUMBNAIL_URL, COL_DURATION, COL_VIEW_COUNT, COL_CHANNEL_AVATAR, COL_PUBLISHED_TIME},
+                    new String[]{COL_VIDEO_ID, COL_TITLE, COL_CHANNEL_TITLE, COL_THUMBNAIL_URL, COL_DURATION, COL_VIEW_COUNT, COL_CHANNEL_AVATAR, COL_PUBLISHED_TIME, COL_CHANNEL_ID},
                     null, null, null, null,
                     COL_LAST_WATCHED_AT + " DESC",
                     String.valueOf(limit));
 
             if (cursor != null && cursor.moveToFirst()) {
                 do {
-                    String videoId = cursor.getString(0);
-                    String title = cursor.getString(1);
-                    String channelTitle = cursor.getString(2);
-                    String thumbnailUrl = cursor.getString(3);
-                    String duration = cursor.getString(4);
-                    String viewCount = cursor.getString(5);
-                    String channelAvatar = cursor.getString(6);
-                    String publishedTime = cursor.getString(7);
-
-                    list.add(new VideoItem(videoId, title, thumbnailUrl, channelTitle, duration, viewCount, channelAvatar, publishedTime));
+                    list.add(new VideoItem(
+                            cursor.getString(0), cursor.getString(1), cursor.getString(3),
+                            cursor.getString(2), cursor.getString(4), cursor.getString(5),
+                            cursor.getString(6), cursor.getString(7), cursor.getString(8)));
                 } while (cursor.moveToNext());
             }
         } catch (Exception e) {
@@ -416,6 +445,7 @@ public class HistoryDbHelper extends SQLiteOpenHelper {
             values.put(COL_VIDEO_ID, item.getVideoId());
             values.put(COL_TITLE, item.getTitle());
             values.put(COL_CHANNEL_TITLE, item.getChannelTitle());
+            values.put(COL_CHANNEL_ID, item.getChannelId());
             values.put(COL_THUMBNAIL_URL, item.getThumbnailUrl());
             values.put(COL_DURATION, item.getDuration());
             values.put(COL_VIEW_COUNT, item.getViewCount());
@@ -452,23 +482,17 @@ public class HistoryDbHelper extends SQLiteOpenHelper {
         try {
             SQLiteDatabase db = this.getReadableDatabase();
             cursor = db.query(TABLE_FAVORITES,
-                    new String[]{COL_VIDEO_ID, COL_TITLE, COL_CHANNEL_TITLE, COL_THUMBNAIL_URL, COL_DURATION, COL_VIEW_COUNT, COL_CHANNEL_AVATAR, COL_PUBLISHED_TIME},
+                    new String[]{COL_VIDEO_ID, COL_TITLE, COL_CHANNEL_TITLE, COL_THUMBNAIL_URL, COL_DURATION, COL_VIEW_COUNT, COL_CHANNEL_AVATAR, COL_PUBLISHED_TIME, COL_CHANNEL_ID},
                     null, null, null, null,
                     COL_FAV_ADDED_AT + " DESC",
                     String.valueOf(limit));
 
             if (cursor != null && cursor.moveToFirst()) {
                 do {
-                    String videoId = cursor.getString(0);
-                    String title = cursor.getString(1);
-                    String channelTitle = cursor.getString(2);
-                    String thumbnailUrl = cursor.getString(3);
-                    String duration = cursor.getString(4);
-                    String viewCount = cursor.getString(5);
-                    String channelAvatar = cursor.getString(6);
-                    String publishedTime = cursor.getString(7);
-
-                    list.add(new VideoItem(videoId, title, thumbnailUrl, channelTitle, duration, viewCount, channelAvatar, publishedTime));
+                    list.add(new VideoItem(
+                            cursor.getString(0), cursor.getString(1), cursor.getString(3),
+                            cursor.getString(2), cursor.getString(4), cursor.getString(5),
+                            cursor.getString(6), cursor.getString(7), cursor.getString(8)));
                 } while (cursor.moveToNext());
             }
         } catch (Exception e) {
@@ -530,6 +554,7 @@ public class HistoryDbHelper extends SQLiteOpenHelper {
             values.put(COL_VIDEO_ID, item.getVideoId());
             values.put(COL_TITLE, item.getTitle());
             values.put(COL_CHANNEL_TITLE, item.getChannelTitle());
+            values.put(COL_CHANNEL_ID, item.getChannelId());
             values.put(COL_THUMBNAIL_URL, item.getThumbnailUrl());
             values.put(COL_DURATION, item.getDuration());
             values.put(COL_VIEW_COUNT, item.getViewCount());
@@ -558,7 +583,7 @@ public class HistoryDbHelper extends SQLiteOpenHelper {
         try {
             SQLiteDatabase db = this.getReadableDatabase();
             cursor = db.query(TABLE_WATCH_LATER,
-                    new String[]{COL_VIDEO_ID, COL_TITLE, COL_CHANNEL_TITLE, COL_THUMBNAIL_URL, COL_DURATION, COL_VIEW_COUNT, COL_CHANNEL_AVATAR, COL_PUBLISHED_TIME},
+                    new String[]{COL_VIDEO_ID, COL_TITLE, COL_CHANNEL_TITLE, COL_THUMBNAIL_URL, COL_DURATION, COL_VIEW_COUNT, COL_CHANNEL_AVATAR, COL_PUBLISHED_TIME, COL_CHANNEL_ID},
                     null, null, null, null,
                     COL_FAV_ADDED_AT + " DESC",
                     String.valueOf(limit));
@@ -573,7 +598,8 @@ public class HistoryDbHelper extends SQLiteOpenHelper {
                             cursor.getString(4),
                             cursor.getString(5),
                             cursor.getString(6),
-                            cursor.getString(7)
+                            cursor.getString(7),
+                            cursor.getString(8)
                     ));
                 } while (cursor.moveToNext());
             }
@@ -592,6 +618,90 @@ public class HistoryDbHelper extends SQLiteOpenHelper {
         } catch (Exception e) {
             Log.e(TAG, "Error clearing watch later", e);
         }
+    }
+
+    public synchronized boolean isSubscribed(String channelId) {
+        if (channelId == null || channelId.trim().isEmpty()) return false;
+        Cursor cursor = null;
+        try {
+            SQLiteDatabase db = this.getReadableDatabase();
+            cursor = db.query(TABLE_SUBSCRIPTIONS,
+                    new String[]{COL_CHANNEL_ID},
+                    COL_CHANNEL_ID + "=?",
+                    new String[]{channelId.trim()},
+                    null, null, null);
+            return cursor != null && cursor.moveToFirst();
+        } catch (Exception e) {
+            Log.e(TAG, "Error checking subscription", e);
+            return false;
+        } finally {
+            if (cursor != null) cursor.close();
+        }
+    }
+
+    public synchronized boolean toggleSubscription(String channelId, String channelTitle, String avatarUrl, String subscriberCount) {
+        if (channelId == null || channelId.trim().isEmpty()) return false;
+        String cleanId = channelId.trim();
+        if (isSubscribed(cleanId)) {
+            removeSubscription(cleanId);
+            return false;
+        } else {
+            addSubscription(cleanId, channelTitle, avatarUrl, subscriberCount);
+            return true;
+        }
+    }
+
+    public synchronized void addSubscription(String channelId, String channelTitle, String avatarUrl, String subscriberCount) {
+        if (channelId == null || channelId.trim().isEmpty()) return;
+        try {
+            SQLiteDatabase db = this.getWritableDatabase();
+            ContentValues values = new ContentValues();
+            values.put(COL_CHANNEL_ID, channelId.trim());
+            values.put(COL_CHANNEL_TITLE, channelTitle != null ? channelTitle.trim() : "");
+            values.put(COL_CHANNEL_AVATAR, avatarUrl != null ? avatarUrl.trim() : "");
+            values.put(COL_SUBSCRIBER_COUNT, subscriberCount != null ? subscriberCount.trim() : "");
+            values.put(COL_SUBSCRIBED_AT, System.currentTimeMillis());
+            db.insertWithOnConflict(TABLE_SUBSCRIPTIONS, null, values, SQLiteDatabase.CONFLICT_REPLACE);
+        } catch (Exception e) {
+            Log.e(TAG, "Error adding subscription", e);
+        }
+    }
+
+    public synchronized void removeSubscription(String channelId) {
+        if (channelId == null || channelId.trim().isEmpty()) return;
+        try {
+            SQLiteDatabase db = this.getWritableDatabase();
+            db.delete(TABLE_SUBSCRIPTIONS, COL_CHANNEL_ID + "=?", new String[]{channelId.trim()});
+        } catch (Exception e) {
+            Log.e(TAG, "Error removing subscription", e);
+        }
+    }
+
+    public synchronized List<ChannelItem> getSubscriptions(int limit) {
+        List<ChannelItem> list = new ArrayList<>();
+        Cursor cursor = null;
+        try {
+            SQLiteDatabase db = this.getReadableDatabase();
+            cursor = db.query(TABLE_SUBSCRIPTIONS,
+                    new String[]{COL_CHANNEL_ID, COL_CHANNEL_TITLE, COL_CHANNEL_AVATAR, COL_SUBSCRIBER_COUNT},
+                    null, null, null, null,
+                    COL_SUBSCRIBED_AT + " DESC",
+                    String.valueOf(limit));
+            if (cursor != null && cursor.moveToFirst()) {
+                do {
+                    list.add(new ChannelItem(
+                            cursor.getString(0),
+                            cursor.getString(1),
+                            cursor.getString(2),
+                            cursor.getString(3)));
+                } while (cursor.moveToNext());
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Error querying subscriptions", e);
+        } finally {
+            if (cursor != null) cursor.close();
+        }
+        return list;
     }
 
     public static int calculateWatchProgressPercent(long positionMs, long durationMs) {

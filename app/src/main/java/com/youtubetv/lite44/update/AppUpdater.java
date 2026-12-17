@@ -29,6 +29,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.security.MessageDigest;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -67,16 +68,28 @@ public final class AppUpdater {
         public final String apkUrl;
         @NonNull
         public final String changelog;
+        @NonNull
+        public final String sha256;
 
         public UpdateInfo(
                 int versionCode,
                 @NonNull String versionName,
                 @NonNull String apkUrl,
                 @NonNull String changelog) {
+            this(versionCode, versionName, apkUrl, changelog, "");
+        }
+
+        public UpdateInfo(
+                int versionCode,
+                @NonNull String versionName,
+                @NonNull String apkUrl,
+                @NonNull String changelog,
+                @NonNull String sha256) {
             this.versionCode = versionCode;
             this.versionName = versionName;
             this.apkUrl = apkUrl;
             this.changelog = changelog;
+            this.sha256 = sha256 != null ? sha256.trim().toLowerCase(Locale.US) : "";
         }
 
         public boolean isNewerThan(int currentVersionCode) {
@@ -110,14 +123,70 @@ public final class AppUpdater {
     private volatile Call activeDownloadCall;
 
     public static boolean isValidHttpUrl(@Nullable String url) {
+        return isValidHttpsUrl(url);
+    }
+
+    public static boolean isValidHttpsUrl(@Nullable String url) {
         if (url == null) return false;
         String trimmed = url.trim();
         String lower = trimmed.toLowerCase(Locale.US);
-        if (!lower.startsWith("https://") && !lower.startsWith("http://")) {
+        if (!lower.startsWith("https://")) {
             return false;
         }
-        int schemeEnd = lower.startsWith("https://") ? 8 : 7;
+        int schemeEnd = 8;
         return trimmed.length() > schemeEnd + 3 && trimmed.indexOf('.', schemeEnd) > schemeEnd;
+    }
+
+    public static boolean isValidSha256Hex(@Nullable String hex) {
+        if (hex == null) return false;
+        String t = hex.trim();
+        if (t.length() != 64) return false;
+        for (int i = 0; i < 64; i++) {
+            char c = t.charAt(i);
+            boolean ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    public static String computeFileSha256(@NonNull File file) throws IOException {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            try (FileInputStream fis = new FileInputStream(file)) {
+                byte[] buf = new byte[16 * 1024];
+                int n;
+                while ((n = fis.read(buf)) != -1) {
+                    md.update(buf, 0, n);
+                }
+            }
+            byte[] digest = md.digest();
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (IOException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException("SHA-256 computation failed: " + e.getMessage(), e);
+        }
+    }
+
+    public static boolean verifySha256(@Nullable String expectedHex, @Nullable String actualHex) {
+        if (expectedHex == null || expectedHex.trim().isEmpty()) {
+            return true; // Optional when server omits sha256
+        }
+        if (!isValidSha256Hex(expectedHex) || !isValidSha256Hex(actualHex)) {
+            return false;
+        }
+        String a = expectedHex.trim().toLowerCase(Locale.US);
+        String b = actualHex.trim().toLowerCase(Locale.US);
+        int diff = 0;
+        for (int i = 0; i < 64; i++) {
+            diff |= a.charAt(i) ^ b.charAt(i);
+        }
+        return diff == 0;
     }
 
     @Nullable
@@ -135,10 +204,14 @@ public final class AppUpdater {
             String versionName = getJsonString(obj, "versionName").trim();
             String apkUrl = getJsonString(obj, "apkUrl").trim();
             String changelog = getJsonString(obj, "changelog").trim();
-            if (versionCode <= 0 || versionName.isEmpty() || !isValidHttpUrl(apkUrl)) {
+            String sha256 = getJsonString(obj, "sha256").trim();
+            if (versionCode <= 0 || versionName.isEmpty() || !isValidHttpsUrl(apkUrl)) {
                 return null;
             }
-            return new UpdateInfo(versionCode, versionName, apkUrl, changelog);
+            if (!sha256.isEmpty() && !isValidSha256Hex(sha256)) {
+                return null;
+            }
+            return new UpdateInfo(versionCode, versionName, apkUrl, changelog, sha256);
         } catch (Exception e) {
             return null;
         }
@@ -256,7 +329,8 @@ public final class AppUpdater {
                 ensureWorldAccessibleIfNeeded(updatesDir, false);
 
                 final File finalFile = new File(updatesDir, "YouTube_TV_Lite_v" + info.versionCode + ".apk");
-                if (finalFile.exists() && isValidDownloadedApk(appContext, finalFile)) {
+                if (finalFile.exists() && isValidDownloadedApk(appContext, finalFile)
+                        && (info.sha256.isEmpty() || verifySha256(info.sha256, computeFileSha256(finalFile)))) {
                     ensureWorldAccessibleIfNeeded(finalFile, true);
                     final long cachedLen = finalFile.length();
                     mainHandler.post(() -> {
@@ -335,6 +409,12 @@ public final class AppUpdater {
                 }
                 if (downloaded <= 0 || !isValidDownloadedApk(appContext, partFile)) {
                     throw new IOException("Tệp APK bị lỗi hoặc không khớp gói ứng dụng");
+                }
+                if (!info.sha256.isEmpty()) {
+                    String actualSha256 = computeFileSha256(partFile);
+                    if (!verifySha256(info.sha256, actualSha256)) {
+                        throw new IOException("Kiểm tra toàn vẹn SHA-256 của tệp APK thất bại");
+                    }
                 }
 
                 if (finalFile.exists() && !finalFile.delete()) {

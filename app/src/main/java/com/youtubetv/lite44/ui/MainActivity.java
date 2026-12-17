@@ -35,6 +35,8 @@ import com.youtubetv.lite44.adapter.TvShelfAdapter;
 import com.youtubetv.lite44.adapter.VideoGridAdapter;
 import com.youtubetv.lite44.db.HistoryDbHelper;
 import com.youtubetv.lite44.model.CategoryItem;
+import com.youtubetv.lite44.model.ChannelItem;
+import com.youtubetv.lite44.model.ChannelPageResult;
 import com.youtubetv.lite44.model.TvShelfItem;
 import com.youtubetv.lite44.model.VideoItem;
 import com.youtubetv.lite44.network.YouTubeApi;
@@ -86,6 +88,8 @@ public class MainActivity extends AppCompatActivity implements
     private static final int SECTION_SPORTS = 9;
     private static final int SECTION_LIVE = 10;
     private static final int SECTION_WATCH_LATER = 11;
+    private static final int SECTION_SUBSCRIPTIONS = 12;
+    private static final int REQ_SETTINGS = 3044;
 
     private static final Gson SHARED_GSON = new Gson();
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor(r -> {
@@ -100,8 +104,9 @@ public class MainActivity extends AppCompatActivity implements
     // Sidebar Overlay Views
     private LinearLayout layoutSidebar;
     private View navItemSearch;
-    private View navItemRegionBadge;
+    private TextView navItemRegionBadge;
     private View navItemHome;
+    private View navItemSubscriptions;
     private View navItemShorts;
     private View navItemKids;
     private View navItemSports;
@@ -131,7 +136,7 @@ public class MainActivity extends AppCompatActivity implements
 
     // SmartTube TV Header Views
     private View btnTvQuickSearch;
-    private View btnTvRegionBadge;
+    private TextView btnTvRegionBadge;
     private View btnTvOpenMenu;
     private TextView btnTvAccountBadge;
     private TextView tvSubHeaderHint;
@@ -231,6 +236,7 @@ public class MainActivity extends AppCompatActivity implements
             // Respect Parental Kids Lock on launch
             int initialSection = KidsLockManager.isEnabled(this) ? SECTION_KIDS : SECTION_HOME;
             updateKidsLockBadge();
+            updateRegionBadges();
             selectSection(initialSection);
 
             // Daily Auto-Refresh on app launch
@@ -275,6 +281,7 @@ public class MainActivity extends AppCompatActivity implements
         updateClock();
         updateTvAccountBadge();
         updateKidsLockBadge();
+        updateRegionBadges();
         refreshWatchProgressMapAsync();
         mainHandler.removeCallbacks(clockRunnable);
         mainHandler.post(clockRunnable);
@@ -292,6 +299,58 @@ public class MainActivity extends AppCompatActivity implements
                 Toast.makeText(this, "Không thể mở trình cài đặt APK", Toast.LENGTH_LONG).show();
             }
         }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_SETTINGS && resultCode == RESULT_OK && data != null) {
+            String action = data.getStringExtra(SettingsActivity.EXTRA_RESULT_ACTION);
+            if (SettingsActivity.ACTION_CHECK_UPDATE.equals(action)) {
+                triggerUpdateCheck(true);
+            } else if (SettingsActivity.ACTION_REFRESH_FEED.equals(action)) {
+                updateRegionBadges();
+                selectSection(currentSection);
+            } else if (SettingsActivity.ACTION_KIDS_ENABLED.equals(action)) {
+                updateKidsLockBadge();
+                selectSection(SECTION_KIDS);
+            }
+        }
+    }
+
+    private void updateRegionBadges() {
+        String gl = YouTubeApi.getInstance().getPreferredGl();
+        String badgeText = "VN".equalsIgnoreCase(gl) ? "VIỆT\nNAM" : gl.toUpperCase(Locale.US);
+        if (btnTvRegionBadge != null) {
+            btnTvRegionBadge.setText(badgeText);
+        }
+        if (navItemRegionBadge != null) {
+            navItemRegionBadge.setText(badgeText);
+        }
+    }
+
+    private void showQuickRegionPickerDialog() {
+        final String[] labels = {
+                "🇻🇳 Việt Nam (VN / Tiếng Việt)",
+                "🇺🇸 Hoa Kỳ (US / English)",
+                "🇯🇵 Nhật Bản (JP / 日本語)",
+                "🇰🇷 Hàn Quốc (KR / 한국어)",
+                "🇬🇧 Vương quốc Anh (GB / English)",
+                "🇸🇬 Singapore (SG / English)"
+        };
+        final String[] gls = { "VN", "US", "JP", "KR", "GB", "SG" };
+        final String[] hls = { "vi", "en", "ja", "ko", "en", "en" };
+        showManagedDialog(new AlertDialog.Builder(this, R.style.DarkAlertDialog)
+                .setTitle("🌏 Chọn khu vực nội dung YouTube")
+                .setItems(labels, (d, w) -> {
+                    YouTubeApi.getInstance().setRegionAndLanguage(MainActivity.this, gls[w], hls[w]);
+                    updateRegionBadges();
+                    Toast.makeText(MainActivity.this, "Đã chuyển khu vực: " + gls[w] + " (" + hls[w] + ")",
+                            Toast.LENGTH_SHORT).show();
+                    selectSection(currentSection);
+                })
+                .setNegativeButton("Đóng", null)
+                .create());
     }
 
     @Override
@@ -431,6 +490,7 @@ public class MainActivity extends AppCompatActivity implements
         navItemSearch = findViewById(R.id.navItemSearch);
         navItemRegionBadge = findViewById(R.id.navItemRegionBadge);
         navItemHome = findViewById(R.id.navItemHome);
+        navItemSubscriptions = findViewById(R.id.navItemSubscriptions);
         navItemShorts = findViewById(R.id.navItemShorts);
         navItemKids = findViewById(R.id.navItemKids);
         navItemSports = findViewById(R.id.navItemSports);
@@ -637,11 +697,15 @@ public class MainActivity extends AppCompatActivity implements
         });
         if (navItemRegionBadge != null) {
             navItemRegionBadge.setOnClickListener(v -> {
-                Toast.makeText(MainActivity.this, "Khu vực nội dung: Việt Nam (VN)", Toast.LENGTH_SHORT).show();
+                collapseSidebar();
+                guardKidsLock(this::showQuickRegionPickerDialog);
             });
         }
 
         navItemHome.setOnClickListener(v -> selectSectionAndFocusContent(SECTION_HOME));
+        if (navItemSubscriptions != null) {
+            navItemSubscriptions.setOnClickListener(v -> selectSectionAndFocusContent(SECTION_SUBSCRIPTIONS));
+        }
         navItemShorts.setOnClickListener(v -> selectSectionAndFocusContent(SECTION_SHORTS));
         navItemKids.setOnClickListener(v -> selectSectionAndFocusContent(SECTION_KIDS));
         navItemSports.setOnClickListener(v -> selectSectionAndFocusContent(SECTION_SPORTS));
@@ -671,7 +735,7 @@ public class MainActivity extends AppCompatActivity implements
         }
 
         View[] sidebarViews = new View[] {
-                navItemSearch, navItemRegionBadge, navItemHome, navItemShorts,
+                navItemSearch, navItemRegionBadge, navItemHome, navItemSubscriptions, navItemShorts,
                 navItemKids, navItemSports, navItemLive, navItemGaming,
                 navItemNews, navItemMusic, navItemTrending, navItemHistory,
                 navItemFavorites, navItemWatchLater, navItemErrorLog, navItemSettings, navItemUpdate
@@ -765,7 +829,7 @@ public class MainActivity extends AppCompatActivity implements
 
     private boolean isAnySidebarItemFocused() {
         View[] sidebarViews = new View[] {
-                navItemSearch, navItemRegionBadge, navItemHome, navItemShorts,
+                navItemSearch, navItemRegionBadge, navItemHome, navItemSubscriptions, navItemShorts,
                 navItemKids, navItemSports, navItemLive, navItemGaming,
                 navItemNews, navItemMusic, navItemTrending, navItemHistory,
                 navItemFavorites, navItemWatchLater, navItemErrorLog, navItemSettings, navItemUpdate
@@ -906,6 +970,7 @@ public class MainActivity extends AppCompatActivity implements
 
         // Reset sidebar selection highlights
         navItemHome.setSelected(section == SECTION_HOME);
+        if (navItemSubscriptions != null) navItemSubscriptions.setSelected(section == SECTION_SUBSCRIPTIONS);
         if (navItemShorts != null) navItemShorts.setSelected(section == SECTION_SHORTS);
         if (navItemKids != null) navItemKids.setSelected(section == SECTION_KIDS);
         if (navItemSports != null) navItemSports.setSelected(section == SECTION_SPORTS);
@@ -928,7 +993,7 @@ public class MainActivity extends AppCompatActivity implements
         int colorNormal = 0xFFAAAAAA;
         if (tvBottomHomeText != null) tvBottomHomeText.setTextColor(section == SECTION_HOME ? colorSelected : colorNormal);
         if (tvBottomTrendingText != null) tvBottomTrendingText.setTextColor(section == SECTION_TRENDING ? colorSelected : colorNormal);
-        if (tvBottomFavoritesText != null) tvBottomFavoritesText.setTextColor((section == SECTION_FAVORITES || section == SECTION_WATCH_LATER) ? colorSelected : colorNormal);
+        if (tvBottomFavoritesText != null) tvBottomFavoritesText.setTextColor((section == SECTION_FAVORITES || section == SECTION_WATCH_LATER || section == SECTION_SUBSCRIPTIONS) ? colorSelected : colorNormal);
         if (tvBottomHistoryText != null) tvBottomHistoryText.setTextColor(section == SECTION_HISTORY ? colorSelected : colorNormal);
         if (tvBottomErrorLogText != null) tvBottomErrorLogText.setTextColor(colorNormal);
 
@@ -1052,15 +1117,22 @@ public class MainActivity extends AppCompatActivity implements
                 break;
 
             case SECTION_FAVORITES:
-                tvSubHeaderHint.setText("❤️ Danh sách các video yêu thích & xem sau");
+                tvSubHeaderHint.setText("❤️ Danh sách các video yêu thích, xem sau & kênh đăng ký");
                 categoryList.add(new CategoryItem("favorites_all", "❤️ Yêu thích", "", "❤️"));
                 categoryList.add(new CategoryItem("watch_later_all", "🕒 Xem sau", "", "🕒"));
+                categoryList.add(new CategoryItem("subs_all", "📺 Kênh đăng ký", "", "📺"));
                 break;
 
             case SECTION_WATCH_LATER:
                 tvSubHeaderHint.setText("🕒 Danh sách video lưu Xem sau");
                 categoryList.add(new CategoryItem("watch_later_all", "🕒 Xem sau", "", "🕒"));
                 categoryList.add(new CategoryItem("favorites_all", "❤️ Yêu thích", "", "❤️"));
+                categoryList.add(new CategoryItem("subs_all", "📺 Kênh đăng ký", "", "📺"));
+                break;
+
+            case SECTION_SUBSCRIPTIONS:
+                tvSubHeaderHint.setText("📺 Video mới nhất từ các kênh bạn đã đăng ký (không cần đăng nhập)");
+                categoryList.add(new CategoryItem("subs_all", "📺 Kênh đăng ký", "", "📺"));
                 break;
         }
 
@@ -1087,6 +1159,7 @@ public class MainActivity extends AppCompatActivity implements
     private void loadTvShelvesForSection(final int section) {
         final int token = ++feedLoadToken;
         YouTubeApi.getInstance().cancelCallsByTag(YouTubeApi.TAG_FEED_CALL);
+        YouTubeApi.getInstance().cancelCallsByTag(YouTubeApi.TAG_CHANNEL_CALL);
         layoutError.setVisibility(View.GONE);
         layoutLoading.setVisibility(View.GONE);
         rvVideos.setVisibility(View.GONE);
@@ -1104,6 +1177,10 @@ public class MainActivity extends AppCompatActivity implements
         }
         if (section == SECTION_WATCH_LATER) {
             loadWatchLaterVideos();
+            return;
+        }
+        if (section == SECTION_SUBSCRIPTIONS) {
+            loadSubscriptionsSection();
             return;
         }
 
@@ -1253,6 +1330,9 @@ public class MainActivity extends AppCompatActivity implements
         } else if ("history_all".equals(category.getId()) || currentSection == SECTION_HISTORY) {
             tvSubHeaderHint.setText("🕒 Danh sách video đã xem");
             loadHistoryVideos();
+        } else if ("subs_all".equals(category.getId()) || currentSection == SECTION_SUBSCRIPTIONS) {
+            tvSubHeaderHint.setText("📺 Video mới nhất từ các kênh đã đăng ký");
+            loadSubscriptionsSection();
         } else if ("watch_later_all".equals(category.getId())) {
             tvSubHeaderHint.setText("🕒 Danh sách video lưu Xem sau");
             loadWatchLaterVideos();
@@ -1323,6 +1403,174 @@ public class MainActivity extends AppCompatActivity implements
                         rvVideos.setVisibility(View.VISIBLE);
                         videoGridAdapter.setVideos(watchLaterList);
                         refreshWatchProgressMapAsync();
+                    }
+                }
+            });
+        });
+    }
+
+    private void loadSubscriptionsSection() {
+        final int token = ++feedLoadToken;
+        YouTubeApi.getInstance().cancelCallsByTag(YouTubeApi.TAG_FEED_CALL);
+        YouTubeApi.getInstance().cancelCallsByTag(YouTubeApi.TAG_CHANNEL_CALL);
+        layoutLoading.setVisibility(View.VISIBLE);
+        layoutError.setVisibility(View.GONE);
+        if (ioExecutor.isShutdown()) return;
+        ioExecutor.execute(() -> {
+            final List<ChannelItem> subs = HistoryDbHelper.getInstance(MainActivity.this).getSubscriptions(20);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || token != feedLoadToken) return;
+                if (subs == null || subs.isEmpty()) {
+                    layoutLoading.setVisibility(View.GONE);
+                    showError("Chưa đăng ký kênh nào.\nMở video hoặc Trang kênh rồi bấm ĐĂNG KÝ để theo dõi kênh không cần đăng nhập!");
+                    btnRetry.setText("Khám phá Trang chủ");
+                    btnRetry.setOnClickListener(v -> selectSectionWithKidsGuard(SECTION_HOME));
+                    return;
+                }
+
+                if (tvSubHeaderHint != null) {
+                    tvSubHeaderHint.setText("📺 Đang theo dõi " + subs.size() + " kênh (Giữ nút OK / ⋮ trên video -> Xem trang kênh)");
+                }
+
+                if (DeviceUtils.isTvUiMode(MainActivity.this) && tvShelfAdapter != null) {
+                    layoutLoading.setVisibility(View.GONE);
+                    rvVideos.setVisibility(View.GONE);
+                    if (rvShelves != null) rvShelves.setVisibility(View.VISIBLE);
+
+                    final int maxChannels = Math.min(6, subs.size());
+                    final List<TvShelfItem> shelves = new ArrayList<>();
+                    for (int i = 0; i < maxChannels; i++) {
+                        ChannelItem ch = subs.get(i);
+                        String title = "📺 " + ch.title + (ch.subscriberCount.isEmpty() ? "" : " • " + ch.subscriberCount);
+                        shelves.add(new TvShelfItem("sub_" + i, title, ch.channelId));
+                    }
+                    tvShelfAdapter.setShelves(shelves);
+                    refreshWatchProgressMapAsync();
+
+                    for (int i = 0; i < maxChannels; i++) {
+                        final int shelfIdx = i;
+                        final ChannelItem ch = subs.get(i);
+                        long delayMs = (i <= 1) ? 0L : (i * 240L);
+                        mainHandler.postDelayed(() -> {
+                            if (isFinishing() || isDestroyed() || token != feedLoadToken) return;
+                            if (ch.channelId != null && !ch.channelId.isEmpty()) {
+                                YouTubeApi.getInstance().browseChannel(ch.channelId, "EgZ2aWRlb3PyBgQKAjoA", null,
+                                        new YouTubeApi.ApiCallback<ChannelPageResult>() {
+                                            @Override
+                                            public void onSuccess(ChannelPageResult result) {
+                                                runOnUiThread(() -> {
+                                                    if (isFinishing() || isDestroyed() || token != feedLoadToken || tvShelfAdapter == null) return;
+                                                    List<VideoItem> vids = (result != null && result.videos != null) ? result.videos : new ArrayList<>();
+                                                    tvShelfAdapter.updateShelfVideos(shelfIdx, vids);
+                                                    if (shelfIdx == 0) focusFirstShelfCardDelayed();
+                                                });
+                                            }
+
+                                            @Override
+                                            public void onError(String error) {
+                                                runOnUiThread(() -> {
+                                                    if (isFinishing() || isDestroyed() || token != feedLoadToken || tvShelfAdapter == null) return;
+                                                    tvShelfAdapter.updateShelfVideos(shelfIdx, new ArrayList<>());
+                                                });
+                                            }
+                                        });
+                            } else {
+                                YouTubeApi.getInstance().searchVideosWithTag(ch.title + " mới nhất", YouTubeApi.TAG_FEED_CALL,
+                                        new YouTubeApi.ApiCallback<List<VideoItem>>() {
+                                            @Override
+                                            public void onSuccess(List<VideoItem> result) {
+                                                runOnUiThread(() -> {
+                                                    if (isFinishing() || isDestroyed() || token != feedLoadToken || tvShelfAdapter == null) return;
+                                                    tvShelfAdapter.updateShelfVideos(shelfIdx, result != null ? result : new ArrayList<>());
+                                                    if (shelfIdx == 0) focusFirstShelfCardDelayed();
+                                                });
+                                            }
+
+                                            @Override
+                                            public void onError(String error) {
+                                                runOnUiThread(() -> {
+                                                    if (isFinishing() || isDestroyed() || token != feedLoadToken || tvShelfAdapter == null) return;
+                                                    tvShelfAdapter.updateShelfVideos(shelfIdx, new ArrayList<>());
+                                                });
+                                            }
+                                        });
+                            }
+                        }, delayMs);
+                    }
+                } else {
+                    if (rvShelves != null) rvShelves.setVisibility(View.GONE);
+                    rvVideos.setVisibility(View.GONE);
+                    final int maxChannels = Math.min(5, subs.size());
+                    @SuppressWarnings("unchecked")
+                    final List<VideoItem>[] buckets = new List[maxChannels];
+                    final AtomicInteger remaining = new AtomicInteger(maxChannels);
+
+                    Runnable finalizePhoneSubs = () -> runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed() || token != feedLoadToken) return;
+                        layoutLoading.setVisibility(View.GONE);
+                        List<VideoItem> merged = new ArrayList<>();
+                        Set<String> seenIds = new HashSet<>();
+                        synchronized (buckets) {
+                            for (int slot = 0; slot < 6; slot++) {
+                                for (int b = 0; b < maxChannels; b++) {
+                                    List<VideoItem> list = buckets[b];
+                                    if (list != null && slot < list.size()) {
+                                        VideoItem v = list.get(slot);
+                                        if (v != null && v.getVideoId() != null && seenIds.add(v.getVideoId())) {
+                                            merged.add(v);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (merged.isEmpty()) {
+                            showError("Không tải được video mới từ kênh đã đăng ký.\nKiểm tra mạng rồi thử lại.");
+                            btnRetry.setText(R.string.retry);
+                            btnRetry.setOnClickListener(v -> loadSubscriptionsSection());
+                        } else {
+                            layoutError.setVisibility(View.GONE);
+                            rvVideos.setVisibility(View.VISIBLE);
+                            videoGridAdapter.setVideos(merged);
+                            refreshWatchProgressMapAsync();
+                        }
+                    });
+
+                    for (int i = 0; i < maxChannels; i++) {
+                        final int idx = i;
+                        final ChannelItem ch = subs.get(i);
+                        if (ch.channelId != null && !ch.channelId.isEmpty()) {
+                            YouTubeApi.getInstance().browseChannel(ch.channelId, "EgZ2aWRlb3PyBgQKAjoA", null,
+                                    new YouTubeApi.ApiCallback<ChannelPageResult>() {
+                                        @Override
+                                        public void onSuccess(ChannelPageResult result) {
+                                            synchronized (buckets) {
+                                                buckets[idx] = (result != null && result.videos != null) ? result.videos : null;
+                                            }
+                                            if (remaining.decrementAndGet() == 0) finalizePhoneSubs.run();
+                                        }
+
+                                        @Override
+                                        public void onError(String error) {
+                                            if (remaining.decrementAndGet() == 0) finalizePhoneSubs.run();
+                                        }
+                                    });
+                        } else {
+                            YouTubeApi.getInstance().searchVideosWithTag(ch.title + " mới nhất", YouTubeApi.TAG_FEED_CALL,
+                                    new YouTubeApi.ApiCallback<List<VideoItem>>() {
+                                        @Override
+                                        public void onSuccess(List<VideoItem> result) {
+                                            synchronized (buckets) {
+                                                buckets[idx] = result;
+                                            }
+                                            if (remaining.decrementAndGet() == 0) finalizePhoneSubs.run();
+                                        }
+
+                                        @Override
+                                        public void onError(String error) {
+                                            if (remaining.decrementAndGet() == 0) finalizePhoneSubs.run();
+                                        }
+                                    });
+                        }
                     }
                 }
             });
@@ -1600,6 +1848,8 @@ public class MainActivity extends AppCompatActivity implements
             HistoryDbHelper db = HistoryDbHelper.getInstance(MainActivity.this);
             final boolean isFav = db.isFavorite(item.getVideoId());
             final boolean isWl = db.isWatchLater(item.getVideoId());
+            final String chId = item.getChannelId();
+            final boolean isSub = chId != null && !chId.isEmpty() && db.isSubscribed(chId);
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 List<String> labels = new ArrayList<>();
@@ -1610,6 +1860,41 @@ public class MainActivity extends AppCompatActivity implements
 
                 labels.add("🎧 Phát chỉ âm thanh (Tắt màn hình)");
                 actions.add(() -> openPlayer(item, true));
+
+                if ((chId != null && !chId.isEmpty())
+                        || (item.getChannelTitle() != null && !item.getChannelTitle().isEmpty())) {
+                    String chLabel = (item.getChannelTitle() != null && !item.getChannelTitle().isEmpty())
+                            ? item.getChannelTitle() : "Kênh YouTube";
+                    labels.add("📺 Xem trang kênh: " + chLabel);
+                    actions.add(() -> ChannelActivity.start(
+                            MainActivity.this,
+                            chId,
+                            item.getChannelTitle(),
+                            item.getChannelAvatarUrl(),
+                            ""));
+                }
+
+                if (chId != null && !chId.isEmpty()) {
+                    labels.add(isSub ? "✓ Hủy đăng ký kênh này" : "🔔 Đăng ký kênh này (lưu cục bộ)");
+                    actions.add(() -> {
+                        if (ioExecutor.isShutdown()) return;
+                        ioExecutor.execute(() -> {
+                            ChannelItem chItem = new ChannelItem(chId, item.getChannelTitle(), item.getChannelAvatarUrl(), "");
+                            final boolean nowSub = HistoryDbHelper.getInstance(MainActivity.this)
+                                    .toggleSubscription(chItem.channelId, chItem.title, chItem.avatarUrl, chItem.subscriberCount);
+                            runOnUiThread(() -> {
+                                if (isFinishing() || isDestroyed()) return;
+                                Toast.makeText(MainActivity.this,
+                                        nowSub ? "🔔 Đã đăng ký kênh " + item.getChannelTitle() : "Đã hủy đăng ký kênh",
+                                        Toast.LENGTH_SHORT).show();
+                                if (currentSection == SECTION_SUBSCRIPTIONS
+                                        || (currentCategory != null && "subs_all".equals(currentCategory.getId()))) {
+                                    loadSubscriptionsSection();
+                                }
+                            });
+                        });
+                    });
+                }
 
                 labels.add(isWl ? "✓ Xóa khỏi danh sách Xem sau" : "🕒 Thêm vào danh sách Xem sau");
                 actions.add(() -> {
@@ -1676,128 +1961,11 @@ public class MainActivity extends AppCompatActivity implements
     }
 
     /**
-     * Modern YouTube TV Settings & Info Dialog (offloads error log count & hides unconfigured OAuth)
+     * Opens the structured 5-group Settings screen (D-Pad TV + Phone friendly).
      */
     private void showSettingsDialog() {
-        if (ioExecutor.isShutdown()) return;
-        ioExecutor.execute(() -> {
-            final int errorLogCount = com.youtubetv.lite44.util.AppErrorLogger.getInstance(MainActivity.this).getEntryCount();
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                openSettingsDialogWithCount(errorLogCount);
-            });
-        });
-    }
-
-    private void openSettingsDialogWithCount(int errorLogCount) {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        boolean isUltraLite = DeviceUtils.isUltraLiteModeEnabled(this);
-        String currentQuality = prefs.getString(KEY_PREFERRED_QUALITY, "AUTO");
-        String qualityDesc = "AUTO".equalsIgnoreCase(currentQuality) ? "Tự động nét & mượt (1080p / 720p H.264)"
-                : currentQuality;
-        String currentCodec = prefs.getString(KEY_PREFERRED_CODEC, "AUTO");
-        if ("VP9".equalsIgnoreCase(currentCodec)) {
-            currentCodec = "AUTO";
-        }
-        boolean autoplay = prefs.getBoolean(KEY_AUTOPLAY, true);
-        boolean autoUpdate = updatePrefs != null && updatePrefs.isAutoUpdateEnabled();
-        boolean kidsLock = KidsLockManager.isEnabled(this);
-        boolean sleepActive = SleepTimerManager.getInstance().isActive();
-        String sleepLabel = sleepActive
-                ? "⏰ Hẹn giờ tắt ứng dụng (Còn " + SleepTimerManager.getInstance().formatRemainingShort() + ")"
-                : "⏰ Hẹn giờ tắt ứng dụng khi ngủ (Sleep Timer)";
-
-        com.youtubetv.lite44.network.YouTubeOAuthManager oauth =
-                com.youtubetv.lite44.network.YouTubeOAuthManager.getInstance();
-
-        final List<String> labels = new ArrayList<>();
-        final List<Runnable> actions = new ArrayList<>();
-
-        if (oauth.isConfigured()) {
-            labels.add("🔑 Tài khoản YouTube TV: " + (oauth.isLoggedIn() ? "ĐÃ ĐĂNG NHẬP ✓" : "CHƯA ĐĂNG NHẬP"));
-            actions.add(this::showTvLoginDialog);
-        }
-
-        labels.add("🔒 Chế độ Trẻ em (Khóa PIN 4 số): " + (kidsLock ? "ĐANG BẬT ✓" : "TẮT"));
-        actions.add(this::showKidsLockToggleDialog);
-
-        labels.add("⚡ Chế độ Siêu nhẹ (Tối ưu RAM 512MB): " + (isUltraLite ? "BẬT [Khuyên dùng TV Box]" : "TẮT"));
-        actions.add(() -> {
-            boolean newUltra = !isUltraLite;
-            prefs.edit().putBoolean(KEY_ULTRA_LITE, newUltra).apply();
-            Toast.makeText(this, newUltra
-                    ? "⚡ Đã BẬT Chế độ Siêu nhẹ (Tối ưu RAM 512MB, chống giật tuyệt đối)"
-                    : "Đã TẮT Chế độ Siêu nhẹ", Toast.LENGTH_LONG).show();
-            showSettingsDialog();
-        });
-
-        labels.add("📺 Độ phân giải mặc định (Hiện tại: " + qualityDesc + ")");
-        actions.add(this::showQualitySettingsDialog);
-
-        labels.add("🚀 Bộ giải mã phần cứng (Hiện tại: " + currentCodec + " - Tăng tốc 100%)");
-        actions.add(this::showCodecSettingsDialog);
-
-        labels.add("🔁 Tự động phát video kế tiếp: " + (autoplay ? "BẬT" : "TẮT"));
-        actions.add(() -> {
-            boolean newAutoplay = !autoplay;
-            prefs.edit().putBoolean(KEY_AUTOPLAY, newAutoplay).apply();
-            Toast.makeText(this, "Tự động phát video: " + (newAutoplay ? "Đã BẬT" : "Đã TẮT"),
-                    Toast.LENGTH_SHORT).show();
-        });
-
-        labels.add(sleepLabel);
-        actions.add(this::showSleepTimerDialog);
-
-        labels.add("⬆️ Kiểm tra & Cập nhật ứng dụng (Hiện tại: v" + BuildConfig.VERSION_NAME + ")");
-        actions.add(() -> triggerUpdateCheck(true));
-
-        labels.add("🔄 Tự động kiểm tra cập nhật khi mở app: " + (autoUpdate ? "BẬT" : "TẮT"));
-        actions.add(() -> {
-            if (updatePrefs != null) {
-                boolean nextAuto = !autoUpdate;
-                updatePrefs.setAutoUpdateEnabled(nextAuto);
-                Toast.makeText(this,
-                        "Tự kiểm tra cập nhật khi mở app: " + (nextAuto ? "Đã BẬT" : "Đã TẮT"),
-                        Toast.LENGTH_SHORT).show();
-                showSettingsDialog();
-            }
-        });
-
-        labels.add("🔗 Cấu hình link cập nhật (GitHub version.json)");
-        actions.add(this::showUpdateUrlConfigDialog);
-
-        labels.add("📋 Nhật ký lỗi & Chẩn đoán (" + errorLogCount + " bản ghi)");
-        actions.add(() -> startActivity(new Intent(MainActivity.this, ErrorLogActivity.class)));
-
-        labels.add("🗑️ Xóa toàn bộ lịch sử xem");
-        actions.add(this::confirmClearHistory);
-
-        labels.add("🧹 Dọn sạch bộ nhớ đệm hình ảnh (Cache)");
-        actions.add(() -> {
-            if (ioExecutor.isShutdown()) return;
-            ioExecutor.execute(() -> {
-                Glide.get(getApplicationContext()).clearDiskCache();
-                mainHandler.post(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    Glide.get(getApplicationContext()).clearMemory();
-                    Toast.makeText(MainActivity.this, "🧹 Đã dọn sạch bộ nhớ đệm cache!",
-                            Toast.LENGTH_SHORT).show();
-                });
-            });
-        });
-
-        labels.add("ℹ️ Thông tin ứng dụng (Phiên bản v" + BuildConfig.VERSION_NAME + ")");
-        actions.add(this::showAboutDialog);
-
-        showManagedDialog(new AlertDialog.Builder(this, R.style.DarkAlertDialog)
-                .setTitle("⚙️ Cài đặt YouTube TV")
-                .setItems(labels.toArray(new String[0]), (dialog, which) -> {
-                    if (which >= 0 && which < actions.size()) {
-                        actions.get(which).run();
-                    }
-                })
-                .setPositiveButton("Đóng", null)
-                .create());
+        Intent intent = new Intent(MainActivity.this, SettingsActivity.class);
+        startActivityForResult(intent, REQ_SETTINGS);
     }
 
     private void showKidsLockToggleDialog() {
@@ -1864,48 +2032,6 @@ public class MainActivity extends AppCompatActivity implements
         }
     }
 
-    private void showQualitySettingsDialog() {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        String[] qualities = new String[] {
-                "🌟 Tự động nét & mượt nhất (1080p FHD / 720p HD H.264)",
-                "📺 1080p (Full HD - Nét nhất, chi tiết cao)",
-                "🎬 720p (HD - Siêu mượt, tối ưu cho TV)",
-                "⚡ 480p (SD - Mượt khi mạng yếu)",
-                "📶 360p (Mạng rất yếu / Tiết kiệm băng thông)"
-        };
-        final String[] qualityValues = new String[] { "AUTO", "1080p", "720p", "480p", "360p" };
-
-        showManagedDialog(new AlertDialog.Builder(this, R.style.DarkAlertDialog)
-                .setTitle("📺 Chọn độ phân giải mặc định")
-                .setItems(qualities, (dialog, which) -> {
-                    String chosenQuality = qualityValues[which];
-                    boolean autoAbr = "AUTO".equalsIgnoreCase(chosenQuality);
-                    prefs.edit()
-                            .putString(KEY_PREFERRED_QUALITY, chosenQuality)
-                            .putBoolean(KEY_AUTO_ABR, autoAbr)
-                            .apply();
-                    Toast.makeText(this, "Đã lưu độ phân giải: " + qualities[which], Toast.LENGTH_SHORT).show();
-                })
-                .create());
-    }
-
-    private void showCodecSettingsDialog() {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        String[] codecs = new String[] {
-                "Tự động chọn tối ưu (Khuyên dùng)",
-                "H.264 / AVC (Tăng tốc phần cứng 100%, siêu nhẹ mát máy)"
-        };
-        final String[] codecValues = new String[] { "AUTO", "H264" };
-
-        showManagedDialog(new AlertDialog.Builder(this, R.style.DarkAlertDialog)
-                .setTitle("🚀 Chọn bộ giải mã video")
-                .setItems(codecs, (dialog, which) -> {
-                    prefs.edit().putString(KEY_PREFERRED_CODEC, codecValues[which]).apply();
-                    Toast.makeText(this, "Đã lưu bộ giải mã: " + codecs[which], Toast.LENGTH_SHORT).show();
-                })
-                .create());
-    }
-
     private void showSleepTimerDialog() {
         String[] timerOptions = new String[] {
                 "Tắt hẹn giờ",
@@ -1934,34 +2060,6 @@ public class MainActivity extends AppCompatActivity implements
                         Toast.makeText(this, "Ứng dụng sẽ tự động tắt sau " + chosenMin + " phút", Toast.LENGTH_LONG).show();
                     }
                 })
-                .create());
-    }
-
-    private void showAboutDialog() {
-        String info = "★ YouTube TV Lite v" + com.youtubetv.lite44.BuildConfig.VERSION_NAME
-                + " (KitKat 4.4 & Smart TV Edition)\n\n"
-                + "⚡ Chế độ Siêu nhẹ (Ultra-Lite Mode cho TV Box 512MB RAM: Giảm tải RAM tối đa, chống giật tuyệt đối)\n"
-                + "✔ Hỗ trợ xem Trực tiếp (Live Stream HLS / Thời sự VTV 24h & Thể thao)\n"
-                + "✔ Phụ đề đa ngôn ngữ & Tiếng Việt (Subtitles / Closed Captions - CC)\n"
-                + "✔ Mục Video Yêu thích (Favorites) đánh dấu & lưu video yêu thích\n"
-                + "✔ Hẹn giờ tắt ứng dụng khi ngủ (Sleep Timer 15p - 120p)\n"
-                + "✔ Tải trang chủ tức thì (0ms Stale-While-Revalidate Caching)\n"
-                + "✔ Động cơ phát video siêu nét & chống đứng hình (Full HD 1080p & 720p H.264 phần cứng)\n"
-                + "✔ Tự động kết nối lại khi mạng gián đoạn (Auto-Reconnect không bao giờ đứng hình)\n"
-                + "✔ Bàn phím ảo trực quan trên màn hình (On-Screen TV Keyboard) gõ bằng Remote D-Pad & phím số 0-9\n"
-                + "✔ Giao diện thanh điều hướng dọc chuẩn YouTube TV (Left Navigation Rail)\n"
-                + "✔ Tự động mở rộng thanh bên mượt mà khi di chuyển remote về bên trái\n"
-                + "✔ Đồng hồ TV thời gian thực trên thanh tiêu đề\n"
-                + "✔ Chống dừng ứng dụng (Crash-Proof & Self-Healing)\n"
-                + "✔ Chặn 100% mọi loại quảng cáo khó chịu\n"
-                + "✔ Nút BẬT/TẮT tự động phát video tiếp theo (Autoplay)\n"
-                + "✔ Tối ưu hóa 100% cho điều khiển remote D-Pad TV";
-
-        showManagedDialog(new AlertDialog.Builder(this, R.style.DarkAlertDialog)
-                .setTitle("Thông tin ứng dụng (v" + BuildConfig.VERSION_NAME + ")")
-                .setMessage(info)
-                .setNeutralButton("⬆️ Kiểm tra cập nhật", (dialog, which) -> triggerUpdateCheck(true))
-                .setPositiveButton("Đóng", (dialog, which) -> dialog.dismiss())
                 .create());
     }
 
@@ -2136,42 +2234,6 @@ public class MainActivity extends AppCompatActivity implements
         });
     }
 
-    private void showUpdateUrlConfigDialog() {
-        if (updatePrefs == null) return;
-        int pad = dpToPx(18);
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(pad, dpToPx(10), pad, dpToPx(6));
-
-        final EditText etUrl = new EditText(this);
-        etUrl.setText(updatePrefs.getUpdateUrl());
-        etUrl.setTextColor(android.graphics.Color.WHITE);
-        etUrl.setHint("https://raw.githubusercontent.com/.../version.json");
-        etUrl.setHintTextColor(android.graphics.Color.parseColor("#888899"));
-        etUrl.setSingleLine(true);
-        box.addView(etUrl);
-
-        showManagedDialog(new AlertDialog.Builder(this, R.style.DarkAlertDialog)
-                .setTitle("🔗 Đường dẫn tệp version.json")
-                .setView(box)
-                .setPositiveButton("Lưu", (d, w) -> {
-                    String entered = etUrl.getText() != null ? etUrl.getText().toString().trim() : "";
-                    if (AppUpdater.isValidHttpUrl(entered)) {
-                        updatePrefs.setUpdateUrl(entered);
-                        Toast.makeText(MainActivity.this, "Đã lưu link cập nhật mới", Toast.LENGTH_SHORT).show();
-                    } else {
-                        Toast.makeText(MainActivity.this, "Link không hợp lệ (cần http:// hoặc https://)",
-                                Toast.LENGTH_LONG).show();
-                    }
-                })
-                .setNeutralButton("Mặc định GitHub", (d, w) -> {
-                    updatePrefs.resetDefaultUpdateUrl();
-                    Toast.makeText(MainActivity.this, "Đã khôi phục link GitHub mặc định", Toast.LENGTH_SHORT).show();
-                })
-                .setNegativeButton("Hủy", null)
-                .create());
-    }
-
     @Override
     public void onCategoryClick(CategoryItem item, int position) {
         selectCategory(item);
@@ -2206,6 +2268,8 @@ public class MainActivity extends AppCompatActivity implements
 
     private View getActiveNavItem() {
         switch (currentSection) {
+            case SECTION_SUBSCRIPTIONS:
+                return navItemSubscriptions != null ? navItemSubscriptions : navItemHome;
             case SECTION_SHORTS:
                 return navItemShorts != null ? navItemShorts : navItemHome;
             case SECTION_SPORTS:
@@ -2352,6 +2416,7 @@ public class MainActivity extends AppCompatActivity implements
     protected void onDestroy() {
         SleepTimerManager.getInstance().removeListener(sleepTimerListener);
         YouTubeApi.getInstance().cancelCallsByTag(YouTubeApi.TAG_FEED_CALL);
+        YouTubeApi.getInstance().cancelCallsByTag(YouTubeApi.TAG_CHANNEL_CALL);
         com.youtubetv.lite44.network.YouTubeOAuthManager.getInstance().cancelPolling();
         if (appUpdater != null) {
             appUpdater.shutdown();
