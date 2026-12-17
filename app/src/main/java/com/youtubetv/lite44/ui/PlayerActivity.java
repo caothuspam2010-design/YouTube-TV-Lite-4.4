@@ -561,6 +561,9 @@ public class PlayerActivity extends AppCompatActivity {
             handler.post(updateClockRunnable);
         } catch (Throwable t) {
             Log.e(TAG, "Lỗi khởi động PlayerActivity", t);
+            try {
+                AppErrorLogger.getInstance(this).recordCrash("Lỗi khởi động PlayerActivity", Thread.currentThread(), t);
+            } catch (Throwable ignored) {}
             Toast.makeText(this, "Lỗi mở video: " + t.getMessage(), Toast.LENGTH_LONG).show();
             finish();
         }
@@ -681,6 +684,11 @@ public class PlayerActivity extends AppCompatActivity {
         btnFullscreenToggle = findViewById(R.id.btnFullscreenToggle);
         rvRelatedVideosPortrait = findViewById(R.id.rvRelatedVideosPortrait);
         layoutPortraitDetails = rvRelatedVideosPortrait;
+        if (rvRelatedVideosPortrait != null) {
+            // Set LayoutManager BEFORE inflating item_player_portrait_header with parent=rvRelatedVideosPortrait
+            rvRelatedVideosPortrait
+                    .setLayoutManager(new LinearLayoutManager(this, LinearLayoutManager.VERTICAL, false));
+        }
 
         portraitHeaderView = LayoutInflater.from(this).inflate(
                 R.layout.item_player_portrait_header, rvRelatedVideosPortrait, false);
@@ -732,8 +740,6 @@ public class PlayerActivity extends AppCompatActivity {
 
         // Setup Related Videos vertical list with ConcatAdapter (zero NestedScrollView overhead)
         if (rvRelatedVideosPortrait != null) {
-            rvRelatedVideosPortrait
-                    .setLayoutManager(new LinearLayoutManager(this, LinearLayoutManager.VERTICAL, false));
             portraitRelatedAdapter = new VideoGridAdapter(this::playVideoItem);
             portraitRelatedAdapter.setNavigationTargetIds(1, 0, 0);
             PortraitHeaderAdapter headerAdapter = new PortraitHeaderAdapter(portraitHeaderView);

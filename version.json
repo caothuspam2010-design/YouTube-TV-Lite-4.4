@@ -1,7 +1,7 @@
 {
-  "versionCode": 65,
-  "versionName": "2.3.0",
-  "apkUrl": "https://github.com/caothuspam2010-design/YouTube-TV-Lite-4.4/releases/download/v2.3.0/YouTube_TV_Lite_v2.3.0.apk",
-  "sha256": "880ca6c7b4a846f73a1204ef2fed03698c5d29048204f26c76580d7ac4f6d849",
-  "changelog": "- [Gói 3] Kết nối InnerTube /next chính chủ: đề xuất video liên quan thông minh theo thuật toán YouTube (thay cho 4 truy vấn tìm kiếm rời rạc), kèm Mô tả, lượt Thích/Không thích (Return YouTube Dislike), Phân đoạn video (Chapters) nhảy chương nhanh và Bình luận nổi bật\n- [Gói 3] Trang Kênh YouTube đầy đủ (ChannelActivity) với 3 tab Video / Shorts / Trực tiếp + cuộn tải vô hạn, cùng mục Kênh đăng ký (Subscriptions DB v6) lưu cục bộ trên máy không cần đăng nhập Google\n- [Gói 3] Tích hợp SponsorBlock (tự động bỏ qua đoạn quảng cáo nhà tài trợ/intro/outro bằng mã băm SHA-256 bảo mật) & tìm kiếm nâng cao (Gợi ý từ khóa trực tiếp, hàng phím dấu Tiếng Việt Ă Â Đ Ê Ô Ơ Ư trên bàn phím TV, Tìm kiếm bằng giọng nói)\n- [Gói 3] Màn hình Cài đặt 5 nhóm trực quan cho TV D-Pad & Điện thoại (SettingsActivity): chọn khu vực nội dung YouTube (VN/US/JP/KR/GB/SG), bật tùy chọn VP9/4K cho máy Android 5.0+ (API 21+), bật/tắt SponsorBlock & Return YouTube Dislike\n- [Gói 4] Bảo mật & Mạng bền vững: xác thực chứng chỉ SSL X.509 thật trên KitKat bằng 5 Root CA hiện đại tích hợp sẵn (ModernTrustManager), DoH DNS dự phòng (Cloudflare 1.1.1.1 & Google 8.8.8.8), kiểm tra toàn vẹn OTA bằng SHA-256 + HTTPS-only, tách pool OkHttp cho ExoPlayer kèm HTTP Disk Cache 12MB và Remote Config (remote_config.json) cập nhật phiên bản client từ xa không cần build lại APK"
+  "versionCode": 66,
+  "versionName": "2.3.1",
+  "apkUrl": "https://github.com/caothuspam2010-design/YouTube-TV-Lite-4.4/releases/download/v2.3.1/YouTube_TV_Lite_v2.3.1.apk",
+  "sha256": "e30e3208781a84abb7c58bf8587105b9176c42f7c38e09260c32d4ef10c5e125",
+  "changelog": "- Sửa triệt để lỗi không mở được video \"RecyclerView has no LayoutManager (#rvRelatedVideosPortrait)\" khi khởi chạy trình phát trên TV và điện thoại (gắn LayoutManager trước khi inflate layout header)\n- Ghi nhận lỗi khởi tạo PlayerActivity vào Nhật ký lỗi (AppErrorLogger) để dễ chẩn đoán nếu gặp sự cố bất thường\n- Bao gồm đầy đủ tính năng Gói 3 + 4 từ v2.3.0: InnerTube /next, Trang kênh & Kênh đăng ký cục bộ, SponsorBlock & Return YouTube Dislike, Phân đoạn video (Chapters), Tìm kiếm giọng nói & phím dấu Tiếng Việt, Cài đặt 5 nhóm, ModernTrustManager, DoH DNS, Remote Config và kiểm tra toàn vẹn OTA bằng SHA-256"
 }
