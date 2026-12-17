@@ -465,8 +465,16 @@ public class YouTubeApi {
                 .retryOnConnectionFailure(true);
 
         // Enforce Conscrypt BoringSSL (TLS 1.3 + TLS 1.2 + SNI + HTTP/1.1) with real X.509 certificate
-        // verification (ModernTrustManager bundling ISRG Root X1, GTS Root R1/R4, DigiCert G2) on Android <= 5.1.
+        // verification (ModernTrustManager bundling ISRG, GTS, DigiCert, Sectigo, USERTrust, GlobalSign, SSL.com).
         if (Build.VERSION.SDK_INT <= 22) {
+            Provider conscryptProvider = null;
+            try {
+                conscryptProvider = Conscrypt.newProvider();
+                Security.insertProviderAt(conscryptProvider, 1);
+            } catch (Throwable t) {
+                Log.w(TAG, "Không nạp được Conscrypt provider trước TrustManager: " + t.getMessage());
+            }
+
             X509TrustManager activeTrustManager = null;
             boolean usingVerifiedTrustManager = false;
             try {
@@ -478,30 +486,29 @@ public class YouTubeApi {
             }
 
             boolean conscryptReady = false;
-            try {
-                Provider conscryptProvider = Conscrypt.newProvider();
-                Security.insertProviderAt(conscryptProvider, 1);
+            if (conscryptProvider != null) {
+                try {
+                    SSLContext sslContext = SSLContext.getInstance("TLS", conscryptProvider);
+                    sslContext.init(null, new TrustManager[] { activeTrustManager }, new SecureRandom());
 
-                SSLContext sslContext = SSLContext.getInstance("TLS", conscryptProvider);
-                sslContext.init(null, new TrustManager[] { activeTrustManager }, new SecureRandom());
+                    TLSSocketFactory conscryptSocketFactory = new TLSSocketFactory(sslContext);
+                    builder.sslSocketFactory(conscryptSocketFactory, activeTrustManager);
+                    if (!usingVerifiedTrustManager && activeTrustManager instanceof TrustAllManager) {
+                        builder.hostnameVerifier((TrustAllManager) activeTrustManager);
+                    }
+                    builder.protocols(Collections.singletonList(Protocol.HTTP_1_1));
 
-                TLSSocketFactory conscryptSocketFactory = new TLSSocketFactory(sslContext);
-                builder.sslSocketFactory(conscryptSocketFactory, activeTrustManager);
-                if (!usingVerifiedTrustManager && activeTrustManager instanceof TrustAllManager) {
-                    builder.hostnameVerifier((TrustAllManager) activeTrustManager);
+                    ConnectionSpec modernSpec = new ConnectionSpec.Builder(ConnectionSpec.MODERN_TLS)
+                            .tlsVersions(TlsVersion.TLS_1_3, TlsVersion.TLS_1_2)
+                            .allEnabledCipherSuites()
+                            .build();
+                    builder.connectionSpecs(Arrays.asList(modernSpec, ConnectionSpec.COMPATIBLE_TLS, ConnectionSpec.CLEARTEXT));
+
+                    conscryptReady = true;
+                    Log.i(TAG, "Đã bật Conscrypt BoringSSL (TLS 1.3/1.2 + xác thực chứng chỉ CA hiện đại) cho Android 4.4");
+                } catch (Throwable t) {
+                    Log.w(TAG, "Không tạo được SSLContext Conscrypt, dùng TLSSocketFactory dự phòng: " + t.getMessage());
                 }
-                builder.protocols(Collections.singletonList(Protocol.HTTP_1_1));
-
-                ConnectionSpec modernSpec = new ConnectionSpec.Builder(ConnectionSpec.MODERN_TLS)
-                        .tlsVersions(TlsVersion.TLS_1_3, TlsVersion.TLS_1_2)
-                        .allEnabledCipherSuites()
-                        .build();
-                builder.connectionSpecs(Arrays.asList(modernSpec, ConnectionSpec.COMPATIBLE_TLS, ConnectionSpec.CLEARTEXT));
-
-                conscryptReady = true;
-                Log.i(TAG, "Đã bật Conscrypt BoringSSL (TLS 1.3/1.2 + xác thực chứng chỉ CA hiện đại) cho Android 4.4");
-            } catch (Throwable t) {
-                Log.w(TAG, "Không nạp được Conscrypt, dùng TLSSocketFactory dự phòng: " + t.getMessage());
             }
 
             if (!conscryptReady) {

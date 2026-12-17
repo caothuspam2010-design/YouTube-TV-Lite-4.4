@@ -1,7 +1,7 @@
 {
-  "versionCode": 66,
-  "versionName": "2.3.1",
-  "apkUrl": "https://github.com/caothuspam2010-design/YouTube-TV-Lite-4.4/releases/download/v2.3.1/YouTube_TV_Lite_v2.3.1.apk",
-  "sha256": "e30e3208781a84abb7c58bf8587105b9176c42f7c38e09260c32d4ef10c5e125",
-  "changelog": "- Sửa triệt để lỗi không mở được video \"RecyclerView has no LayoutManager (#rvRelatedVideosPortrait)\" khi khởi chạy trình phát trên TV và điện thoại (gắn LayoutManager trước khi inflate layout header)\n- Ghi nhận lỗi khởi tạo PlayerActivity vào Nhật ký lỗi (AppErrorLogger) để dễ chẩn đoán nếu gặp sự cố bất thường\n- Bao gồm đầy đủ tính năng Gói 3 + 4 từ v2.3.0: InnerTube /next, Trang kênh & Kênh đăng ký cục bộ, SponsorBlock & Return YouTube Dislike, Phân đoạn video (Chapters), Tìm kiếm giọng nói & phím dấu Tiếng Việt, Cài đặt 5 nhóm, ModernTrustManager, DoH DNS, Remote Config và kiểm tra toàn vẹn OTA bằng SHA-256"
+  "versionCode": 67,
+  "versionName": "2.3.2",
+  "apkUrl": "https://raw.githubusercontent.com/caothuspam2010-design/YouTube-TV-Lite-4.4/ota-bin/YouTube_TV_Lite_v2.3.2.apk",
+  "sha256": "c940708fc8c36b62fe8b80eed8473e82606f62aeea790672f7ef64553f9d6fe",
+  "changelog": "- Sửa triệt để lỗi cập nhật OTA & kết nối TLS trên Android TV 4.4 KitKat (CertPathValidatorException: Trust anchor for certification path not found): bổ sung 18 chứng chỉ gốc hiện đại (Sectigo E46/R46, USERTrust ECC/RSA, GlobalSign, SSL.com ECC/RSA, DigiCert G2/G3, GTS R1/R4, ISRG X1, Starfield) và chèn Conscrypt BoringSSL trước khi khởi tạo TrustManagerFactory\n- Sửa lỗi không mở được video \"RecyclerView has no LayoutManager (#rvRelatedVideosPortrait)\" khi mở PlayerActivity trên TV và điện thoại\n- Sử dụng kênh tải OTA qua raw.githubusercontent.com (ISRG Root X1) để các máy đang chạy v2.3.0 trên Android TV 4 tự động nâng cấp thẳng lên v2.3.2 không cần USB"
 }

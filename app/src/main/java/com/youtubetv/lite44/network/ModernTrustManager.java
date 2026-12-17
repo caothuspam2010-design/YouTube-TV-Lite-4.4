@@ -8,6 +8,8 @@ import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.security.Provider;
+import java.security.Security;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateExpiredException;
@@ -73,7 +75,10 @@ public final class ModernTrustManager implements X509TrustManager {
             }
         }
 
-        TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        Provider conscrypt = Security.getProvider("Conscrypt");
+        TrustManagerFactory tmf = (conscrypt != null)
+                ? TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm(), conscrypt)
+                : TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
         tmf.init(ks);
         X509TrustManager found = extractX509TrustManager(tmf.getTrustManagers());
         if (found == null) {
@@ -140,7 +145,10 @@ public final class ModernTrustManager implements X509TrustManager {
 
     private static X509TrustManager findSystemTrustManager() {
         try {
-            TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+            Provider conscrypt = Security.getProvider("Conscrypt");
+            TrustManagerFactory tmf = (conscrypt != null)
+                    ? TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm(), conscrypt)
+                    : TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
             tmf.init((KeyStore) null);
             return extractX509TrustManager(tmf.getTrustManagers());
         } catch (Throwable t) {

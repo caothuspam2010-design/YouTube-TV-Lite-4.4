@@ -29,9 +29,9 @@ import java.util.List;
 public class V230Package34Test {
 
     @Test
-    public void testModernTrustManager_loadsAllFiveBundledRootCas() throws Exception {
+    public void testModernTrustManager_loadsAllModernBundledRootCas() throws Exception {
         List<X509Certificate> bundled = ModernTrustManager.loadBundledRootCertificates();
-        Assert.assertEquals(5, bundled.size());
+        Assert.assertEquals(18, bundled.size());
 
         StringBuilder subjects = new StringBuilder();
         for (X509Certificate cert : bundled) {
@@ -43,11 +43,15 @@ public class V230Package34Test {
         Assert.assertTrue(all.contains("GTS Root R4"));
         Assert.assertTrue(all.contains("DigiCert Global Root G2"));
         Assert.assertTrue(all.contains("DigiCert Global Root CA"));
+        Assert.assertTrue(all.contains("Sectigo Public Server Authentication Root E46"));
+        Assert.assertTrue(all.contains("USERTrust ECC Certification Authority"));
+        Assert.assertTrue(all.contains("GlobalSign Root CA"));
+        Assert.assertTrue(all.contains("SSL.com Root Certification Authority ECC"));
 
         ModernTrustManager tm = ModernTrustManager.createDefault();
         Assert.assertNotNull(tm);
-        Assert.assertEquals(5, tm.getBundledRootCount());
-        Assert.assertTrue(tm.getAcceptedIssuers().length >= 5);
+        Assert.assertEquals(18, tm.getBundledRootCount());
+        Assert.assertTrue(tm.getAcceptedIssuers().length >= 18);
     }
 
     @Test
