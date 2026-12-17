@@ -28,8 +28,11 @@ import com.youtubetv.lite44.model.VideoItem;
 import com.youtubetv.lite44.network.YouTubeApi;
 import com.youtubetv.lite44.util.DeviceUtils;
 
+import org.json.JSONArray;
+
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Calendar;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -39,6 +42,8 @@ public class SearchActivity extends AppCompatActivity implements VideoGridAdapte
 
     private static final String PREFS_NAME = "youtube_tv_lite_prefs";
     private static final String KEY_RECENT_SEARCHES = "pref_recent_searches";
+    private static final String KEY_RECENT_SEARCHES_ORDERED = "pref_recent_searches_ordered_v2";
+    private static final int MAX_RECENT_SEARCHES = 12;
 
     private EditText etSearchQuery;
     private Button btnDoSearch;
@@ -54,7 +59,7 @@ public class SearchActivity extends AppCompatActivity implements VideoGridAdapte
     private int searchToken = 0;
 
     private final List<String> defaultSuggestions = Arrays.asList(
-            "🔥 Xu hướng 2026",
+            "🔥 Xu hướng " + Calendar.getInstance().get(Calendar.YEAR),
             "🎵 Nhạc trẻ remix",
             "🎤 Karaoke chọn lọc",
             "📻 Nhạc vàng bolero",
@@ -85,6 +90,16 @@ public class SearchActivity extends AppCompatActivity implements VideoGridAdapte
             if (firstKey != null) {
                 firstKey.requestFocus();
             }
+        } else if (etSearchQuery != null) {
+            // Phone/touch: focus input & open soft keyboard immediately
+            etSearchQuery.requestFocus();
+            etSearchQuery.postDelayed(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.showSoftInput(etSearchQuery, InputMethodManager.SHOW_IMPLICIT);
+                }
+            }, 180);
         }
     }
 
@@ -192,9 +207,15 @@ public class SearchActivity extends AppCompatActivity implements VideoGridAdapte
             setupTvKeyFocus(keyClear);
         }
 
+        TextView keySearch = findViewById(R.id.key_search);
+        if (keySearch != null) {
+            keySearch.setOnClickListener(v -> performSearch());
+            setupFocusAnimation(keySearch);
+        }
+
         // Right-most keys navigation flow to search results/suggestions
         int[] rightmostKeyIds = {
-                R.id.key_F, R.id.key_L, R.id.key_R, R.id.key_X, R.id.key_4, R.id.key_0, R.id.key_clear
+                R.id.key_F, R.id.key_L, R.id.key_R, R.id.key_X, R.id.key_4, R.id.key_0, R.id.key_search
         };
         View.OnKeyListener keyRightListener = (v, keyCode, event) -> {
             if (event.getAction() == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
@@ -304,13 +325,14 @@ public class SearchActivity extends AppCompatActivity implements VideoGridAdapte
     private void setupSuggestions() {
         layoutSuggestions.removeAllViews();
 
-        // 1. Load recent searches first
+        // 1. Load ordered recent searches (newest first)
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        Set<String> recentSet = prefs.getStringSet(KEY_RECENT_SEARCHES, null);
-        if (recentSet != null && !recentSet.isEmpty()) {
-            for (final String query : recentSet) {
+        List<String> recentList = loadOrderedRecentSearches(prefs);
+        if (!recentList.isEmpty()) {
+            for (final String query : recentList) {
                 addSuggestionChip("🕒 " + query, query, true);
             }
+            addClearRecentChip();
         }
 
         // 2. Load popular default suggestions
@@ -318,6 +340,120 @@ public class SearchActivity extends AppCompatActivity implements VideoGridAdapte
             String cleanQuery = s.replaceAll("^[🔥🎵🎤📻😂📰⚽👶🎬]\\s*", "");
             addSuggestionChip(s, cleanQuery, false);
         }
+    }
+
+    private void addClearRecentChip() {
+        TextView chip = new TextView(this);
+        chip.setText("🗑️ Xóa lịch sử tìm");
+        chip.setTextColor(0xFFFF6B6B);
+        chip.setTextSize(12);
+        chip.setBackgroundResource(R.drawable.bg_category_chip);
+        chip.setPadding(dpToPx(12), dpToPx(7), dpToPx(12), dpToPx(7));
+        chip.setFocusable(true);
+        chip.setClickable(true);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.setMargins(0, 0, dpToPx(8), 0);
+        chip.setLayoutParams(params);
+        chip.setOnClickListener(v -> {
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                    .remove(KEY_RECENT_SEARCHES_ORDERED)
+                    .remove(KEY_RECENT_SEARCHES)
+                    .apply();
+            setupSuggestions();
+            Toast.makeText(this, "Đã xóa lịch sử tìm kiếm", Toast.LENGTH_SHORT).show();
+        });
+        chip.setOnFocusChangeListener((v, hasFocus) -> {
+            chip.setTextColor(hasFocus ? 0xFF0F0F0F : 0xFFFF6B6B);
+            v.animate().scaleX(hasFocus ? 1.06f : 1.0f).scaleY(hasFocus ? 1.06f : 1.0f).setDuration(120).start();
+        });
+        layoutSuggestions.addView(chip);
+    }
+
+    private List<String> loadOrderedRecentSearches(SharedPreferences prefs) {
+        String rawJson = prefs.getString(KEY_RECENT_SEARCHES_ORDERED, "");
+        if (rawJson != null && !rawJson.isEmpty()) {
+            return parseRecentSearchesJson(rawJson);
+        }
+        Set<String> legacy = prefs.getStringSet(KEY_RECENT_SEARCHES, null);
+        if (legacy != null && !legacy.isEmpty()) {
+            List<String> migrated = new ArrayList<>();
+            for (String s : legacy) {
+                if (s != null && !s.trim().isEmpty()) {
+                    migrated.add(s.trim());
+                }
+            }
+            return migrated;
+        }
+        return new ArrayList<>();
+    }
+
+    /**
+     * Pure helper: inserts query at head, removes case-insensitive duplicates, trims to maxSize.
+     */
+    public static List<String> addRecentSearchOrdered(List<String> existing, String query, int maxSize) {
+        List<String> result = new ArrayList<>();
+        if (query != null) {
+            String trimmed = query.trim();
+            if (trimmed.length() >= 2) {
+                result.add(trimmed);
+            }
+        }
+        if (existing != null) {
+            for (String item : existing) {
+                if (item == null) continue;
+                String trimmed = item.trim();
+                if (trimmed.isEmpty()) continue;
+                boolean duplicate = false;
+                for (String kept : result) {
+                    if (kept.equalsIgnoreCase(trimmed)) {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                if (!duplicate) {
+                    result.add(trimmed);
+                }
+                if (maxSize > 0 && result.size() >= maxSize) {
+                    break;
+                }
+            }
+        }
+        if (maxSize > 0 && result.size() > maxSize) {
+            return new ArrayList<>(result.subList(0, maxSize));
+        }
+        return result;
+    }
+
+    public static String serializeRecentSearchesJson(List<String> list) {
+        JSONArray arr = new JSONArray();
+        if (list != null) {
+            for (String s : list) {
+                if (s != null && !s.trim().isEmpty()) {
+                    arr.put(s.trim());
+                }
+            }
+        }
+        return arr.toString();
+    }
+
+    public static List<String> parseRecentSearchesJson(String json) {
+        List<String> out = new ArrayList<>();
+        if (json == null || json.trim().isEmpty()) {
+            return out;
+        }
+        try {
+            JSONArray arr = new JSONArray(json);
+            for (int i = 0; i < arr.length(); i++) {
+                String val = arr.optString(i, "").trim();
+                if (!val.isEmpty()) {
+                    out.add(val);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
     }
 
     private int dpToPx(int dp) {
@@ -364,14 +500,11 @@ public class SearchActivity extends AppCompatActivity implements VideoGridAdapte
             return;
         try {
             SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-            Set<String> set = prefs.getStringSet(KEY_RECENT_SEARCHES, new HashSet<>());
-            Set<String> newSet = new HashSet<>(set);
-            newSet.add(query.trim());
-            if (newSet.size() > 8) {
-                String first = newSet.iterator().next();
-                newSet.remove(first);
-            }
-            prefs.edit().putStringSet(KEY_RECENT_SEARCHES, newSet).apply();
+            List<String> existing = loadOrderedRecentSearches(prefs);
+            List<String> updated = addRecentSearchOrdered(existing, query, MAX_RECENT_SEARCHES);
+            prefs.edit()
+                    .putString(KEY_RECENT_SEARCHES_ORDERED, serializeRecentSearchesJson(updated))
+                    .apply();
         } catch (Throwable ignored) {
         }
     }
@@ -408,7 +541,7 @@ public class SearchActivity extends AppCompatActivity implements VideoGridAdapte
 
         videoGridAdapter = new VideoGridAdapter(this);
         videoGridAdapter.setNavigationTargetIds(spanCount, DeviceUtils.isTv(this) ? R.id.key_F : 0,
-                R.id.etSearchQuery);
+                R.id.layoutSuggestions);
         rvSearchResults.setAdapter(videoGridAdapter);
     }
 
@@ -417,6 +550,12 @@ public class SearchActivity extends AppCompatActivity implements VideoGridAdapte
         boolean isPortraitPhone = DeviceUtils.isPhonePortrait(this);
         if (layoutVirtualKeyboard != null) {
             layoutVirtualKeyboard.setVisibility(isTv ? View.VISIBLE : View.GONE);
+        }
+        if (tvEmptySearch != null && rvSearchResults.getVisibility() != View.VISIBLE
+                && layoutSearchLoading.getVisibility() != View.VISIBLE) {
+            tvEmptySearch.setText(isTv
+                    ? "🔍 Chọn chữ cái trên bàn phím ảo bên trái hoặc bấm gợi ý để tìm video"
+                    : "🔍 Nhập từ khóa ở ô trên hoặc chạm gợi ý để tìm kiếm video nhanh chóng");
         }
 
         if (btnBack != null) {
@@ -442,7 +581,7 @@ public class SearchActivity extends AppCompatActivity implements VideoGridAdapte
             ((GridLayoutManager) rvSearchResults.getLayoutManager()).setSpanCount(spanCount);
         }
         if (videoGridAdapter != null) {
-            videoGridAdapter.setNavigationTargetIds(spanCount, isTv ? R.id.key_F : 0, R.id.etSearchQuery);
+            videoGridAdapter.setNavigationTargetIds(spanCount, isTv ? R.id.key_F : 0, R.id.layoutSuggestions);
         }
     }
 
@@ -471,7 +610,8 @@ public class SearchActivity extends AppCompatActivity implements VideoGridAdapte
         final List<VideoItem> searchResults = new ArrayList<>();
         final Set<String> seenIds = new HashSet<>();
 
-        YouTubeApi.getInstance().searchVideos(query, new YouTubeApi.ApiCallback<List<VideoItem>>() {
+        YouTubeApi.getInstance().cancelCallsByTag(YouTubeApi.TAG_FEED_CALL);
+        YouTubeApi.getInstance().searchVideosWithTag(query, YouTubeApi.TAG_FEED_CALL, new YouTubeApi.ApiCallback<List<VideoItem>>() {
             @Override
             public void onSuccess(List<VideoItem> result1) {
                 if (isFinishing() || isDestroyed() || currentToken != searchToken) {
@@ -485,9 +625,19 @@ public class SearchActivity extends AppCompatActivity implements VideoGridAdapte
                     }
                 }
 
-                // Batch 2 for rich search results on TV
-                String query2 = query + " hay mới nhất";
-                YouTubeApi.getInstance().searchVideos(query2, new YouTubeApi.ApiCallback<List<VideoItem>>() {
+                // Skip redundant 2nd query when primary already returned enough relevant videos
+                if (searchResults.size() >= 8) {
+                    layoutSearchLoading.setVisibility(View.GONE);
+                    tvEmptySearch.setVisibility(View.GONE);
+                    rvSearchResults.setVisibility(View.VISIBLE);
+                    videoGridAdapter.setVideos(searchResults);
+                    rvSearchResults.requestFocus();
+                    return;
+                }
+
+                // Fallback 2nd query only if primary returned sparse results
+                String query2 = query + " mới nhất";
+                YouTubeApi.getInstance().searchVideosWithTag(query2, YouTubeApi.TAG_FEED_CALL, new YouTubeApi.ApiCallback<List<VideoItem>>() {
                     @Override
                     public void onSuccess(List<VideoItem> result2) {
                         if (isFinishing() || isDestroyed() || currentToken != searchToken) {

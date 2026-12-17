@@ -448,10 +448,36 @@ public class YouTubeApi {
         return okHttpClient;
     }
 
+    public static final String TAG_FEED_CALL = "yt_feed_call";
+    public static final String TAG_RELATED_CALL = "yt_related_call";
+
+    public void cancelCallsByTag(Object tag) {
+        if (tag == null) {
+            return;
+        }
+        try {
+            for (Call call : okHttpClient.dispatcher().queuedCalls()) {
+                if (tag.equals(call.request().tag())) {
+                    call.cancel();
+                }
+            }
+            for (Call call : okHttpClient.dispatcher().runningCalls()) {
+                if (tag.equals(call.request().tag())) {
+                    call.cancel();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     /**
      * Search videos on YouTube using InnerTube Web API.
      */
     public void searchVideos(final String query, final ApiCallback<List<VideoItem>> callback) {
+        searchVideosWithTag(query, TAG_FEED_CALL, callback);
+    }
+
+    public void searchVideosWithTag(final String query, final Object requestTag, final ApiCallback<List<VideoItem>> callback) {
         try {
             JsonObject root = new JsonObject();
             JsonObject context = new JsonObject();
@@ -466,16 +492,22 @@ public class YouTubeApi {
             root.addProperty("query", query);
 
             RequestBody body = RequestBody.create(JSON_MEDIA, root.toString());
-            Request request = new Request.Builder()
+            Request.Builder rb = new Request.Builder()
                     .url("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
                     .post(body)
                     .addHeader("Content-Type", "application/json")
-                    .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                    .build();
+                    .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
+            if (requestTag != null) {
+                rb.tag(requestTag);
+            }
+            Request request = rb.build();
 
             okHttpClient.newCall(request).enqueue(new Callback() {
                 @Override
                 public void onFailure(Call call, IOException e) {
+                    if (call.isCanceled()) {
+                        return;
+                    }
                     postError(callback, "Lỗi kết nối mạng: " + e.getMessage());
                 }
 
@@ -901,7 +933,8 @@ public class YouTubeApi {
                     : new ArrayList<String>();
             primaryError = error;
 
-            if (androidDone) {
+            if (androidDone || (isPlayablePlayerJson(primaryJson)
+                    && IOS_PRODUCER_CLIENT_NAME.equals(primarySourceClient))) {
                 finalizeNowLocked();
                 return;
             }
@@ -2803,19 +2836,19 @@ public class YouTubeApi {
             seenIds.add(currentVideo.getVideoId());
         }
 
-        searchVideos(query1, new ApiCallback<List<VideoItem>>() {
+        searchVideosWithTag(query1, TAG_RELATED_CALL, new ApiCallback<List<VideoItem>>() {
             @Override
             public void onSuccess(List<VideoItem> r1) {
                 appendUnique(r1, combinedList, seenIds);
-                searchVideos(query2, new ApiCallback<List<VideoItem>>() {
+                searchVideosWithTag(query2, TAG_RELATED_CALL, new ApiCallback<List<VideoItem>>() {
                     @Override
                     public void onSuccess(List<VideoItem> r2) {
                         appendUnique(r2, combinedList, seenIds);
-                        searchVideos(query3, new ApiCallback<List<VideoItem>>() {
+                        searchVideosWithTag(query3, TAG_RELATED_CALL, new ApiCallback<List<VideoItem>>() {
                             @Override
                             public void onSuccess(List<VideoItem> r3) {
                                 appendUnique(r3, combinedList, seenIds);
-                                searchVideos(query4, new ApiCallback<List<VideoItem>>() {
+                                searchVideosWithTag(query4, TAG_RELATED_CALL, new ApiCallback<List<VideoItem>>() {
                                     @Override
                                     public void onSuccess(List<VideoItem> r4) {
                                         appendUnique(r4, combinedList, seenIds);
@@ -2845,7 +2878,7 @@ public class YouTubeApi {
 
             @Override
             public void onError(String error) {
-                searchVideos(query2, new ApiCallback<List<VideoItem>>() {
+                searchVideosWithTag(query2, TAG_RELATED_CALL, new ApiCallback<List<VideoItem>>() {
                     @Override
                     public void onSuccess(List<VideoItem> r2) {
                         appendUnique(r2, combinedList, seenIds);

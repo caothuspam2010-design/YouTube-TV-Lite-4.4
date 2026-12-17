@@ -103,6 +103,32 @@
                     android:layout_height="1dp"
                     android:layout_weight="1" />
 
+                <ImageView
+                    android:id="@+id/btnPhonePiP"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/bg_st_hud_btn"
+                    android:clickable="true"
+                    android:contentDescription="Hình trong hình (PiP)"
+                    android:focusable="true"
+                    android:padding="7dp"
+                    android:visibility="gone"
+                    app:srcCompat="@drawable/ic_st_pip" />
+
+                <ImageView
+                    android:id="@+id/btnPhoneTouchLock"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/bg_st_hud_btn"
+                    android:clickable="true"
+                    android:contentDescription="Khóa cảm ứng màn hình"
+                    android:focusable="true"
+                    android:padding="7dp"
+                    android:visibility="gone"
+                    app:srcCompat="@drawable/ic_st_lock" />
+
                 <TextView
                     android:id="@+id/tvLiveBadge"
                     android:layout_width="wrap_content"
@@ -323,19 +349,17 @@
                         android:progressDrawable="@drawable/bg_st_seekbar_progress"
                         android:thumb="@drawable/player_seekbar_thumb" />
 
-                    <TextView
+                    <ImageView
                         android:id="@+id/btnFullscreenToggle"
                         android:layout_width="36dp"
                         android:layout_height="36dp"
                         android:layout_marginStart="6dp"
                         android:background="@drawable/bg_st_hud_btn"
                         android:clickable="true"
+                        android:contentDescription="Toàn màn hình"
                         android:focusable="true"
-                        android:gravity="center"
-                        android:text="[ ]"
-                        android:textColor="@color/text_white"
-                        android:textSize="13sp"
-                        android:textStyle="bold" />
+                        android:padding="7dp"
+                        app:srcCompat="@drawable/ic_st_fullscreen" />
                 </LinearLayout>
 
                 <!-- 4. Row 2: Secondary Action Icons + Remaining / Total Time (Below Seekbar) -->
@@ -429,15 +453,16 @@
                                 app:srcCompat="@drawable/ic_st_playlist_add" />
 
                             <ImageView
-                                android:id="@+id/btnSettingTop"
+                                android:id="@+id/btnAudioOnly"
                                 android:layout_width="36dp"
                                 android:layout_height="36dp"
                                 android:layout_marginStart="6dp"
                                 android:background="@drawable/bg_st_hud_btn"
                                 android:clickable="true"
+                                android:contentDescription="Chế độ Nghe nhạc / Tắt màn hình"
                                 android:focusable="true"
                                 android:padding="8dp"
-                                app:srcCompat="@drawable/ic_st_quality" />
+                                app:srcCompat="@drawable/ic_st_audio_only" />
 
                             <ImageView
                                 android:id="@+id/btnHudInfo"
@@ -634,63 +659,41 @@
                 </ScrollView>
             </LinearLayout>
         </RelativeLayout>
-    </FrameLayout>
 
-    <!-- Phone Portrait Scrollable Details (100% Preserved for mobile portrait users) -->
-    <androidx.core.widget.NestedScrollView
-        android:id="@+id/layoutPortraitDetails"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:background="@color/bg_dark"
-        android:overScrollMode="never"
-        android:visibility="gone">
-
+        <!-- SmartTube Up-Next 5s Countdown Overlay -->
         <LinearLayout
-            android:layout_width="match_parent"
+            android:id="@+id/layoutUpNextOverlay"
+            android:layout_width="360dp"
             android:layout_height="wrap_content"
+            android:layout_gravity="bottom|end"
+            android:layout_marginEnd="24dp"
+            android:layout_marginBottom="24dp"
+            android:background="@drawable/bg_dark_dialog"
             android:orientation="vertical"
-            android:paddingStart="14dp"
-            android:paddingTop="12dp"
-            android:paddingEnd="14dp"
-            android:paddingBottom="24dp">
+            android:padding="14dp"
+            android:visibility="gone">
 
             <TextView
-                android:id="@+id/tvPortraitTitle"
+                android:id="@+id/tvUpNextCountdown"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:lineSpacingExtra="2dp"
-                android:maxLines="3"
-                android:text="Tiêu đề video YouTube Lite"
-                android:textColor="@color/text_white"
-                android:textSize="16sp"
+                android:text="▶ TIẾP THEO • Tự động phát sau 5s"
+                android:textColor="@color/tv_focus_cyan"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
-            <TextView
-                android:id="@+id/tvPortraitMeta"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="Lượt xem • Thời gian"
-                android:textColor="@color/text_gray"
-                android:textSize="12sp" />
-
             <LinearLayout
-                android:id="@+id/layoutPortraitChannelRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <ImageView
-                    android:id="@+id/ivPortraitChannelAvatar"
-                    android:layout_width="38dp"
-                    android:layout_height="38dp"
-                    android:background="@drawable/bg_channel_avatar_placeholder"
+                    android:id="@+id/ivUpNextThumb"
+                    android:layout_width="112dp"
+                    android:layout_height="63dp"
+                    android:background="#22252E"
                     android:scaleType="centerCrop" />
 
                 <LinearLayout
@@ -701,175 +704,168 @@
                     android:orientation="vertical">
 
                     <TextView
-                        android:id="@+id/tvPortraitChannelName"
-                        android:layout_width="wrap_content"
+                        android:id="@+id/tvUpNextTitle"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:ellipsize="end"
-                        android:maxLines="1"
-                        android:text="Kênh YouTube"
-                        android:textColor="@color/text_white"
-                        android:textSize="14sp"
+                        android:maxLines="2"
+                        android:text="Video tiếp theo"
+                        android:textColor="#FFFFFF"
+                        android:textSize="13sp"
                         android:textStyle="bold" />
 
                     <TextView
-                        android:id="@+id/tvPortraitChannelSubCount"
-                        android:layout_width="wrap_content"
+                        android:id="@+id/tvUpNextChannel"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
+                        android:layout_marginTop="3dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
                         android:text="Kênh YouTube"
-                        android:textColor="@color/text_gray"
+                        android:textColor="#B0B5C2"
                         android:textSize="11sp" />
                 </LinearLayout>
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:gravity="end"
+                android:orientation="horizontal">
 
                 <TextView
-                    android:id="@+id/btnPortraitSubscribe"
+                    android:id="@+id/btnUpNextCancel"
                     android:layout_width="wrap_content"
                     android:layout_height="34dp"
-                    android:layout_marginStart="8dp"
-                    android:background="@drawable/bg_subscribe_btn"
+                    android:background="@drawable/bg_st_sidebar_item"
                     android:clickable="true"
                     android:focusable="true"
                     android:gravity="center"
                     android:paddingStart="14dp"
                     android:paddingEnd="14dp"
-                    android:text="ĐĂNG KÝ"
-                    android:textColor="@color/text_white"
+                    android:text="✕ Hủy"
+                    android:textColor="#E2E5EC"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnUpNextPlayNow"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:layout_marginStart="8dp"
+                    android:background="@drawable/bg_btn_youtube_primary"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingStart="16dp"
+                    android:paddingEnd="16dp"
+                    android:text="▶ Phát ngay"
+                    android:textColor="#FFFFFF"
                     android:textSize="12sp"
                     android:textStyle="bold" />
             </LinearLayout>
+        </LinearLayout>
 
-            <HorizontalScrollView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:overScrollMode="never"
-                android:scrollbars="none">
+        <!-- Audio-Only / Screen-Off Pitch-Black Overlay (Drifting clock protects TV screen burn-in) -->
+        <FrameLayout
+            android:id="@+id/layoutAudioOnlyOverlay"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="#FF000000"
+            android:clickable="true"
+            android:focusable="true"
+            android:visibility="gone">
 
-                <LinearLayout
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:id="@+id/btnPortraitFavorite"
-                        android:layout_width="wrap_content"
-                        android:layout_height="38dp"
-                        android:background="@drawable/bg_category_chip"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center"
-                        android:paddingStart="14dp"
-                        android:paddingEnd="14dp"
-                        android:text="🤍 Yêu thích"
-                        android:textColor="@color/text_white"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/btnPortraitQuality"
-                        android:layout_width="wrap_content"
-                        android:layout_height="38dp"
-                        android:layout_marginStart="8dp"
-                        android:background="@drawable/bg_category_chip"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center"
-                        android:paddingStart="14dp"
-                        android:paddingEnd="14dp"
-                        android:text="⚙ 720p HD"
-                        android:textColor="@color/tv_focus_cyan"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/btnPortraitSpeed"
-                        android:layout_width="wrap_content"
-                        android:layout_height="38dp"
-                        android:layout_marginStart="8dp"
-                        android:background="@drawable/bg_category_chip"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center"
-                        android:paddingStart="14dp"
-                        android:paddingEnd="14dp"
-                        android:text="⚡ 1.0x"
-                        android:textColor="@color/text_white"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/btnPortraitSubtitles"
-                        android:layout_width="wrap_content"
-                        android:layout_height="38dp"
-                        android:layout_marginStart="8dp"
-                        android:background="@drawable/bg_category_chip"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center"
-                        android:paddingStart="14dp"
-                        android:paddingEnd="14dp"
-                        android:text="💬 Phụ đề"
-                        android:textColor="@color/text_white"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/btnPortraitTimer"
-                        android:layout_width="wrap_content"
-                        android:layout_height="38dp"
-                        android:layout_marginStart="8dp"
-                        android:background="@drawable/bg_category_chip"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center"
-                        android:paddingStart="14dp"
-                        android:paddingEnd="14dp"
-                        android:text="⏰ Hẹn giờ"
-                        android:textColor="@color/text_white"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/btnPortraitErrorLog"
-                        android:layout_width="wrap_content"
-                        android:layout_height="38dp"
-                        android:layout_marginStart="8dp"
-                        android:background="@drawable/bg_category_chip"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center"
-                        android:paddingStart="14dp"
-                        android:paddingEnd="14dp"
-                        android:text="📋 Nhật ký"
-                        android:textColor="@color/text_white"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-            </HorizontalScrollView>
-
-            <View
-                android:layout_width="match_parent"
-                android:layout_height="1dp"
-                android:layout_marginTop="14dp"
-                android:layout_marginBottom="12dp"
-                android:background="#1E1E2C" />
-
-            <TextView
+            <LinearLayout
+                android:id="@+id/layoutAudioOnlyContent"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginBottom="8dp"
-                android:text="🎯 Video đề xuất liên quan"
-                android:textColor="@color/text_white"
-                android:textSize="14sp"
-                android:textStyle="bold" />
+                android:layout_gravity="center"
+                android:gravity="center"
+                android:orientation="vertical"
+                android:padding="24dp">
 
-            <androidx.recyclerview.widget.RecyclerView
-                android:id="@+id/rvRelatedVideosPortrait"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:nestedScrollingEnabled="false"
-                android:overScrollMode="never" />
-        </LinearLayout>
-    </androidx.core.widget.NestedScrollView>
+                <TextView
+                    android:id="@+id/tvAudioOnlyClock"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="22:00"
+                    android:textColor="#77FFFFFF"
+                    android:textSize="40sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvAudioOnlyTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:ellipsize="end"
+                    android:gravity="center"
+                    android:maxWidth="460dp"
+                    android:maxLines="2"
+                    android:text="Đang phát âm thanh"
+                    android:textColor="#BBFFFFFF"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvAudioOnlyChannel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text=""
+                    android:textColor="#77FFFFFF"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="18dp"
+                    android:text="🎧 Chế độ Chỉ âm thanh / Tắt màn hình • Bấm phím bất kỳ hoặc chạm để bật lại hình"
+                    android:textColor="#55FFFFFF"
+                    android:textSize="11sp" />
+            </LinearLayout>
+        </FrameLayout>
+
+        <!-- Phone Touch Lock Shield + Unlock Pill -->
+        <View
+            android:id="@+id/viewTouchLockShield"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@android:color/transparent"
+            android:clickable="true"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/btnUnlockTouchOverlay"
+            android:layout_width="wrap_content"
+            android:layout_height="38dp"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="20dp"
+            android:background="@drawable/bg_touch_feedback_pill"
+            android:clickable="true"
+            android:gravity="center"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
+            android:text="🔒 Đã khóa cảm ứng • Chạm để mở khóa"
+            android:textColor="@color/tv_focus_cyan"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+    </FrameLayout>
+
+    <!-- Phone Portrait RecyclerView with ConcatAdapter (Header + Related Videos with full View recycling) -->
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/rvRelatedVideosPortrait"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:background="@color/bg_dark"
+        android:clipToPadding="false"
+        android:overScrollMode="never"
+        android:paddingBottom="24dp"
+        android:visibility="gone" />
 </LinearLayout>

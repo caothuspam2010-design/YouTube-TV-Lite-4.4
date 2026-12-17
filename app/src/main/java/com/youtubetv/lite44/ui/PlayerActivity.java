@@ -5,18 +5,22 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import com.bumptech.glide.Glide;
 import android.graphics.Color;
 import android.media.AudioManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.util.TypedValue;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -35,6 +39,7 @@ import android.widget.Toast;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 import androidx.core.view.ViewCompat;
+import androidx.recyclerview.widget.ConcatAdapter;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -68,7 +73,9 @@ import com.google.android.exoplayer2.source.dash.manifest.Representation;
 import com.google.android.exoplayer2.source.hls.HlsMediaSource;
 import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
 import com.google.android.exoplayer2.ui.AspectRatioFrameLayout;
+import com.google.android.exoplayer2.ui.CaptionStyleCompat;
 import com.google.android.exoplayer2.ui.PlayerView;
+import com.google.android.exoplayer2.ui.SubtitleView;
 import com.google.android.exoplayer2.upstream.DataSource;
 import com.google.android.exoplayer2.upstream.DefaultBandwidthMeter;
 import com.google.android.exoplayer2.upstream.DefaultDataSource;
@@ -89,6 +96,7 @@ import com.youtubetv.lite44.player.KitKatRenderersFactory;
 import com.youtubetv.lite44.player.PlayerTouchMath;
 import com.youtubetv.lite44.util.AppErrorLogger;
 import com.youtubetv.lite44.util.DeviceUtils;
+import com.youtubetv.lite44.util.SleepTimerManager;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -106,6 +114,7 @@ import java.util.Locale;
 import java.util.Set;
 
 public class PlayerActivity extends AppCompatActivity {
+    public static final String EXTRA_AUDIO_ONLY = "extra_audio_only";
     private static final String TAG = "PlayerActivity";
     private static final int HIDE_CONTROLS_DELAY_MS = 6000;
     private static final String PREFS_NAME = "youtube_tv_lite_prefs";
@@ -114,7 +123,14 @@ public class PlayerActivity extends AppCompatActivity {
     private static final String KEY_AUTO_ABR = "pref_auto_abr";
     private static final String KEY_PREFERRED_CODEC = "pref_codec"; // "AUTO", "H264", "VP9"
     private static final String KEY_ULTRA_LITE = "pref_ultra_lite";
+    private static final String KEY_CAPTION_LANG = "pref_caption_lang";
+    private static final String KEY_CAPTION_SIZE_SP = "pref_caption_size_sp";
     private static final long ABR_COOLDOWN_MS = 12000; // 12 seconds cooldown between automatic switches
+    private static final int[] CAPTION_FONT_SIZES_SP = { 16, 22, 28, 34 };
+    private static final String[] CAPTION_FONT_SIZE_LABELS = { "Nhỏ (16sp)", "Vừa (22sp)", "Lớn (28sp)", "Rất lớn (34sp)" };
+    private static final int[][] AUDIO_ONLY_DRIFT_OFFSETS_DP = {
+            { 0, 0 }, { 26, -16 }, { -24, 18 }, { 20, 22 }, { -22, -18 }
+    };
 
     private DefaultBandwidthMeter bandwidthMeter;
     private boolean isAutoAbrEnabled = true;
@@ -157,14 +173,38 @@ public class PlayerActivity extends AppCompatActivity {
     private ImageView btnHudDislike;
     private ImageView btnSubtitles;
     private ImageView btnFavorite;
-    private ImageView btnSettingTop;
+    private ImageView btnAudioOnly;
     private ImageView btnHudInfo;
     private ImageView btnTvErrorLog;
     private ImageView btnSleepTimer;
     private TextView tvSleepTimerBadge;
+    private ImageView btnPhonePiP;
+    private ImageView btnPhoneTouchLock;
+    private View layoutUpNextOverlay;
+    private ImageView ivUpNextThumb;
+    private TextView tvUpNextCountdown;
+    private TextView tvUpNextTitle;
+    private TextView tvUpNextChannel;
+    private TextView btnUpNextPlayNow;
+    private TextView btnUpNextCancel;
+    private View layoutAudioOnlyOverlay;
+    private View layoutAudioOnlyContent;
+    private TextView tvAudioOnlyClock;
+    private TextView tvAudioOnlyTitle;
+    private TextView tvAudioOnlyChannel;
+    private View viewTouchLockShield;
+    private TextView btnUnlockTouchOverlay;
     private boolean isLiked = false;
     private boolean isDisliked = false;
     private boolean isFavoriteSaved = false;
+    private boolean isWatchLaterSaved = false;
+    private boolean isAudioOnlyMode = false;
+    private boolean isTouchLocked = false;
+    private boolean isUpNextVisible = false;
+    private boolean hasAppliedInitialResume = false;
+    private VideoItem pendingUpNextVideo;
+    private int upNextCountdownSec = 5;
+    private int audioOnlyDriftIndex = 0;
     private boolean isSuggestionsExpanded = false;
     private final List<VideoItem> playbackHistoryStack = new ArrayList<>();
     private String enrichedViewCountText = "";
@@ -183,18 +223,31 @@ public class PlayerActivity extends AppCompatActivity {
 
     private final List<CaptionTrack> captionTracks = new ArrayList<>();
     private int selectedCaptionIndex = -1; // -1 = OFF
+    private boolean isAutoTranslateCaptionVi = false;
+    private String attachedSubtitleKey = "";
+    private int captionSizeSp = 24;
     private boolean isCurrentLive = false;
 
-    private long sleepTimerEndTimeMs = 0;
-    private final Handler sleepTimerHandler = new Handler(Looper.getMainLooper());
-    private final Runnable sleepTimerRunnable = new Runnable() {
+    // Debounced progressive D-Pad seek state (10s -> 30s -> 60s, single commit after 400ms)
+    private int dpadSeekConsecutiveCount = 0;
+    private int dpadSeekLastDirection = 0;
+    private long dpadSeekLastPressElapsedMs = 0L;
+    private long dpadSeekStartPosMs = 0L;
+    private long dpadSeekPendingTargetMs = -1L;
+
+    private final SleepTimerManager.Listener sleepTimerListener = new SleepTimerManager.Listener() {
         @Override
-        public void run() {
-            if (sleepTimerEndTimeMs <= 0)
-                return;
-            long now = System.currentTimeMillis();
-            long diffMs = sleepTimerEndTimeMs - now;
-            if (diffMs <= 0) {
+        public void onSleepTimerUpdated(boolean active, long remainingMs) {
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                updateSleepTimerUi(active, remainingMs);
+            });
+        }
+
+        @Override
+        public void onSleepTimerExpired() {
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
                 Toast.makeText(PlayerActivity.this, "⏰ Hẹn giờ tắt: Ứng dụng đang tự động tắt...", Toast.LENGTH_LONG)
                         .show();
                 if (player != null) {
@@ -202,25 +255,7 @@ public class PlayerActivity extends AppCompatActivity {
                     player.stop();
                 }
                 finishAffinity();
-                return;
-            }
-            int minutesLeft = (int) Math.ceil(diffMs / 60000.0);
-            if (tvSleepTimerBadge != null) {
-                if (DeviceUtils.isTv(PlayerActivity.this) || !DeviceUtils.isPortrait(PlayerActivity.this)) {
-                    tvSleepTimerBadge.setVisibility(View.VISIBLE);
-                    tvSleepTimerBadge.setText(minutesLeft + "p");
-                } else {
-                    tvSleepTimerBadge.setVisibility(View.GONE);
-                }
-            }
-            if (btnSleepTimer != null) {
-                btnSleepTimer.setColorFilter(ContextCompat.getColor(PlayerActivity.this, R.color.tv_focus_cyan));
-            }
-            if (btnPortraitTimer != null) {
-                btnPortraitTimer.setText("⏰ " + minutesLeft + "p");
-                btnPortraitTimer.setTextColor(getResources().getColor(R.color.tv_focus_cyan));
-            }
-            sleepTimerHandler.postDelayed(this, 15000);
+            });
         }
     };
 
@@ -240,10 +275,11 @@ public class PlayerActivity extends AppCompatActivity {
     private SmartTubeCardAdapter relatedVideoAdapter;
     private final List<VideoItem> relatedVideosList = new ArrayList<>();
 
-    // Adaptive Layout Views (Docked Portrait Player & Details)
+    // Adaptive Layout Views (Docked Portrait Player & Details via ConcatAdapter)
     private View layoutVideoContainer;
-    private TextView btnFullscreenToggle;
+    private ImageView btnFullscreenToggle;
     private View layoutPortraitDetails;
+    private View portraitHeaderView;
     private TextView tvPortraitTitle;
     private TextView tvPortraitMeta;
     private ImageView ivPortraitChannelAvatar;
@@ -251,6 +287,8 @@ public class PlayerActivity extends AppCompatActivity {
     private TextView tvPortraitChannelSubCount;
     private TextView btnPortraitSubscribe;
     private TextView btnPortraitFavorite;
+    private TextView btnPortraitWatchLater;
+    private TextView btnPortraitAudioOnly;
     private TextView btnPortraitQuality;
     private TextView btnPortraitSpeed;
     private TextView btnPortraitSubtitles;
@@ -338,6 +376,63 @@ public class PlayerActivity extends AppCompatActivity {
 
     private final Runnable hideControlsRunnable = this::hideHud;
     private final Runnable hideTouchFeedbackRunnable = this::hideTouchFeedbackAnimated;
+    private final Runnable hideUnlockPillRunnable = () -> {
+        if (btnUnlockTouchOverlay != null && isTouchLocked) {
+            btnUnlockTouchOverlay.setVisibility(View.GONE);
+        }
+    };
+    private final Runnable releasePortraitLockRunnable = () -> {
+        if (!DeviceUtils.isTv(this) && !isFinishing() && !isDestroyed()) {
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        }
+    };
+    private final Runnable commitDpadSeekRunnable = new Runnable() {
+        @Override
+        public void run() {
+            long target = dpadSeekPendingTargetMs;
+            dpadSeekPendingTargetMs = -1L;
+            dpadSeekConsecutiveCount = 0;
+            dpadSeekLastDirection = 0;
+            if (target >= 0L && player != null && !isCurrentLive) {
+                seekToPositionMs(target, false);
+            }
+            hideTouchFeedbackDelayed(450);
+        }
+    };
+    private final Runnable upNextCountdownRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!isUpNextVisible || pendingUpNextVideo == null || isFinishing() || isDestroyed()) {
+                return;
+            }
+            upNextCountdownSec--;
+            if (upNextCountdownSec <= 0) {
+                VideoItem next = pendingUpNextVideo;
+                cancelUpNextCountdown();
+                playVideoItem(next);
+            } else {
+                if (tvUpNextCountdown != null) {
+                    tvUpNextCountdown.setText("▶ TIẾP THEO • Tự động phát sau " + upNextCountdownSec + "s");
+                }
+                handler.postDelayed(this, 1000L);
+            }
+        }
+    };
+    private final Runnable audioOnlyDriftRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!isAudioOnlyMode || isFinishing() || isDestroyed()) {
+                return;
+            }
+            audioOnlyDriftIndex = (audioOnlyDriftIndex + 1) % AUDIO_ONLY_DRIFT_OFFSETS_DP.length;
+            if (layoutAudioOnlyContent != null) {
+                int dx = dpToPx(AUDIO_ONLY_DRIFT_OFFSETS_DP[audioOnlyDriftIndex][0]);
+                int dy = dpToPx(AUDIO_ONLY_DRIFT_OFFSETS_DP[audioOnlyDriftIndex][1]);
+                layoutAudioOnlyContent.animate().translationX(dx).translationY(dy).setDuration(900).start();
+            }
+            handler.postDelayed(this, 30_000L);
+        }
+    };
 
     private final Runnable updateProgressRunnable = new Runnable() {
         @Override
@@ -375,6 +470,9 @@ public class PlayerActivity extends AppCompatActivity {
                 if (tvTopClock != null) {
                     tvTopClock.setText(dateStr + " " + timeStr);
                 }
+                if (tvAudioOnlyClock != null) {
+                    tvAudioOnlyClock.setText(timeStr);
+                }
             } catch (Throwable ignored) {
             }
             handler.postDelayed(this, 30000);
@@ -395,12 +493,13 @@ public class PlayerActivity extends AppCompatActivity {
             setContentView(R.layout.activity_player);
             setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
 
-            videoItem = (VideoItem) getIntent().getSerializableExtra("video_item");
+            videoItem = resolveVideoItemFromIntent(getIntent());
             if (videoItem == null || videoItem.getVideoId().isEmpty()) {
                 Toast.makeText(this, "Không có thông tin video", Toast.LENGTH_SHORT).show();
                 finish();
                 return;
             }
+            boolean startAudioOnly = getIntent().getBooleanExtra(EXTRA_AUDIO_ONLY, false);
 
             SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
             isAutoplayEnabled = prefs.getBoolean(KEY_AUTOPLAY, true);
@@ -410,11 +509,16 @@ public class PlayerActivity extends AppCompatActivity {
             if ("VP9".equalsIgnoreCase(preferredCodec)) {
                 preferredCodec = "AUTO";
             }
+            captionSizeSp = prefs.getInt(KEY_CAPTION_SIZE_SP, DeviceUtils.isTv(this) ? 28 : 22);
             YouTubeChunkedDataSource.setUltraLiteMode(isUltraLiteMode);
 
             initViews();
             applyOrientationLayout(DeviceUtils.isPortrait(this));
             setupPlayer();
+            if (startAudioOnly) {
+                setAudioOnlyMode(true);
+            }
+            SleepTimerManager.getInstance().addListener(sleepTimerListener);
             loadVideoStreams();
             loadRelatedVideos();
             recordWatchHistory();
@@ -425,6 +529,41 @@ public class PlayerActivity extends AppCompatActivity {
             Toast.makeText(this, "Lỗi mở video: " + t.getMessage(), Toast.LENGTH_LONG).show();
             finish();
         }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        VideoItem incoming = resolveVideoItemFromIntent(intent);
+        if (incoming != null && !incoming.getVideoId().isEmpty()) {
+            playVideoItem(incoming);
+            if (intent.getBooleanExtra(EXTRA_AUDIO_ONLY, false)) {
+                setAudioOnlyMode(true);
+            }
+        }
+    }
+
+    private VideoItem resolveVideoItemFromIntent(Intent intent) {
+        if (intent == null) return null;
+        VideoItem extraItem = (VideoItem) intent.getSerializableExtra("video_item");
+        if (extraItem != null && !extraItem.getVideoId().isEmpty()) {
+            return extraItem;
+        }
+        Uri data = intent.getData();
+        if (data != null) {
+            String vid = PlayerTouchMath.extractYouTubeVideoId(data.toString());
+            if (vid != null && !vid.isEmpty()) {
+                return new VideoItem(
+                        vid,
+                        "Đang tải video YouTube...",
+                        "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg",
+                        "",
+                        "",
+                        "");
+            }
+        }
+        return null;
     }
 
     private void initViews() {
@@ -464,11 +603,29 @@ public class PlayerActivity extends AppCompatActivity {
         btnHudDislike = findViewById(R.id.btnHudDislike);
         btnSubtitles = findViewById(R.id.btnSubtitles);
         btnFavorite = findViewById(R.id.btnFavorite);
-        btnSettingTop = findViewById(R.id.btnSettingTop);
+        btnAudioOnly = findViewById(R.id.btnAudioOnly);
         btnHudInfo = findViewById(R.id.btnHudInfo);
         btnTvErrorLog = findViewById(R.id.btnTvErrorLog);
         btnSleepTimer = findViewById(R.id.btnSleepTimer);
         tvSleepTimerBadge = findViewById(R.id.tvSleepTimerBadge);
+        btnPhonePiP = findViewById(R.id.btnPhonePiP);
+        btnPhoneTouchLock = findViewById(R.id.btnPhoneTouchLock);
+
+        // Overlays: Up-Next, Audio-Only, Touch Lock
+        layoutUpNextOverlay = findViewById(R.id.layoutUpNextOverlay);
+        ivUpNextThumb = findViewById(R.id.ivUpNextThumb);
+        tvUpNextCountdown = findViewById(R.id.tvUpNextCountdown);
+        tvUpNextTitle = findViewById(R.id.tvUpNextTitle);
+        tvUpNextChannel = findViewById(R.id.tvUpNextChannel);
+        btnUpNextPlayNow = findViewById(R.id.btnUpNextPlayNow);
+        btnUpNextCancel = findViewById(R.id.btnUpNextCancel);
+        layoutAudioOnlyOverlay = findViewById(R.id.layoutAudioOnlyOverlay);
+        layoutAudioOnlyContent = findViewById(R.id.layoutAudioOnlyContent);
+        tvAudioOnlyClock = findViewById(R.id.tvAudioOnlyClock);
+        tvAudioOnlyTitle = findViewById(R.id.tvAudioOnlyTitle);
+        tvAudioOnlyChannel = findViewById(R.id.tvAudioOnlyChannel);
+        viewTouchLockShield = findViewById(R.id.viewTouchLockShield);
+        btnUnlockTouchOverlay = findViewById(R.id.btnUnlockTouchOverlay);
 
         // Timeline Views
         tvRemainingTime = findViewById(R.id.tvRemainingTime);
@@ -483,34 +640,43 @@ public class PlayerActivity extends AppCompatActivity {
         rvPlaylistVideos = findViewById(R.id.rvPlaylistVideos);
         rvRelatedVideos = findViewById(R.id.rvRelatedVideos);
 
-        // Portrait & Adaptive Views
+        // Portrait & Adaptive Views (Single RecyclerView + ConcatAdapter for full View recycling)
         layoutVideoContainer = findViewById(R.id.layoutVideoContainer);
         btnFullscreenToggle = findViewById(R.id.btnFullscreenToggle);
-        layoutPortraitDetails = findViewById(R.id.layoutPortraitDetails);
-        tvPortraitTitle = findViewById(R.id.tvPortraitTitle);
-        tvPortraitMeta = findViewById(R.id.tvPortraitMeta);
-        ivPortraitChannelAvatar = findViewById(R.id.ivPortraitChannelAvatar);
-        tvPortraitChannelName = findViewById(R.id.tvPortraitChannelName);
-        tvPortraitChannelSubCount = findViewById(R.id.tvPortraitChannelSubCount);
-        btnPortraitSubscribe = findViewById(R.id.btnPortraitSubscribe);
-        btnPortraitFavorite = findViewById(R.id.btnPortraitFavorite);
-        btnPortraitQuality = findViewById(R.id.btnPortraitQuality);
-        btnPortraitSpeed = findViewById(R.id.btnPortraitSpeed);
-        btnPortraitSubtitles = findViewById(R.id.btnPortraitSubtitles);
-        btnPortraitTimer = findViewById(R.id.btnPortraitTimer);
-        btnPortraitErrorLog = findViewById(R.id.btnPortraitErrorLog);
         rvRelatedVideosPortrait = findViewById(R.id.rvRelatedVideosPortrait);
+        layoutPortraitDetails = rvRelatedVideosPortrait;
+
+        portraitHeaderView = LayoutInflater.from(this).inflate(
+                R.layout.item_player_portrait_header, rvRelatedVideosPortrait, false);
+        tvPortraitTitle = portraitHeaderView.findViewById(R.id.tvPortraitTitle);
+        tvPortraitMeta = portraitHeaderView.findViewById(R.id.tvPortraitMeta);
+        ivPortraitChannelAvatar = portraitHeaderView.findViewById(R.id.ivPortraitChannelAvatar);
+        tvPortraitChannelName = portraitHeaderView.findViewById(R.id.tvPortraitChannelName);
+        tvPortraitChannelSubCount = portraitHeaderView.findViewById(R.id.tvPortraitChannelSubCount);
+        btnPortraitSubscribe = portraitHeaderView.findViewById(R.id.btnPortraitSubscribe);
+        btnPortraitFavorite = portraitHeaderView.findViewById(R.id.btnPortraitFavorite);
+        btnPortraitWatchLater = portraitHeaderView.findViewById(R.id.btnPortraitWatchLater);
+        btnPortraitAudioOnly = portraitHeaderView.findViewById(R.id.btnPortraitAudioOnly);
+        btnPortraitQuality = portraitHeaderView.findViewById(R.id.btnPortraitQuality);
+        btnPortraitSpeed = portraitHeaderView.findViewById(R.id.btnPortraitSpeed);
+        btnPortraitSubtitles = portraitHeaderView.findViewById(R.id.btnPortraitSubtitles);
+        btnPortraitTimer = portraitHeaderView.findViewById(R.id.btnPortraitTimer);
+        btnPortraitErrorLog = portraitHeaderView.findViewById(R.id.btnPortraitErrorLog);
 
         tvPlayerTitle.setText(videoItem.getTitle());
         updateTvHeaderMeta();
         loadHudChannelAvatar();
         bindPortraitDetails();
+        updateAudioOnlyOverlayMeta();
+        applySubtitleStyling();
 
         updateAutoplayUi();
         updateSpeedUi();
         updateAspectRatioUi();
         updateLikeDislikeUi();
         updateFavoriteUi();
+        updateWatchLaterUi();
+        updateAudioOnlyUi();
         updatePlayPauseUi(false);
 
         // Setup SmartTube Dual-Row Horizontal Suggestions (Image 2)
@@ -525,30 +691,70 @@ public class PlayerActivity extends AppCompatActivity {
             rvRelatedVideos.setAdapter(relatedVideoAdapter);
         }
 
-        // Setup Related Videos vertical list (for Phone Portrait)
+        // Setup Related Videos vertical list with ConcatAdapter (zero NestedScrollView overhead)
         if (rvRelatedVideosPortrait != null) {
             rvRelatedVideosPortrait
                     .setLayoutManager(new LinearLayoutManager(this, LinearLayoutManager.VERTICAL, false));
-            ViewCompat.setNestedScrollingEnabled(rvRelatedVideosPortrait, false);
             portraitRelatedAdapter = new VideoGridAdapter(this::playVideoItem);
             portraitRelatedAdapter.setNavigationTargetIds(1, 0, 0);
-            rvRelatedVideosPortrait.setAdapter(portraitRelatedAdapter);
+            PortraitHeaderAdapter headerAdapter = new PortraitHeaderAdapter(portraitHeaderView);
+            rvRelatedVideosPortrait.setAdapter(new ConcatAdapter(headerAdapter, portraitRelatedAdapter));
         }
 
         // Click listeners
         btnBackTop.setOnClickListener(v -> finish());
-        btnSettingTop.setOnClickListener(v -> showQualityDialog());
+        if (btnAudioOnly != null) {
+            btnAudioOnly.setOnClickListener(v -> toggleAudioOnlyMode());
+        }
         btnCenterSetting.setOnClickListener(v -> showQualityDialog());
+
+        if (btnPhonePiP != null) {
+            btnPhonePiP.setVisibility(isPipSupported() ? View.VISIBLE : View.GONE);
+            btnPhonePiP.setOnClickListener(v -> enterPipIfSupported());
+        }
+        if (btnPhoneTouchLock != null) {
+            btnPhoneTouchLock.setVisibility(DeviceUtils.isTv(this) ? View.GONE : View.VISIBLE);
+            btnPhoneTouchLock.setOnClickListener(v -> setTouchLocked(true));
+        }
+        if (viewTouchLockShield != null) {
+            viewTouchLockShield.setOnClickListener(v -> showUnlockPillTemporarily());
+        }
+        if (btnUnlockTouchOverlay != null) {
+            btnUnlockTouchOverlay.setOnClickListener(v -> setTouchLocked(false));
+        }
+        if (layoutAudioOnlyOverlay != null) {
+            layoutAudioOnlyOverlay.setOnClickListener(v -> setAudioOnlyMode(false));
+        }
+        if (btnUpNextPlayNow != null) {
+            btnUpNextPlayNow.setOnClickListener(v -> {
+                VideoItem next = pendingUpNextVideo;
+                cancelUpNextCountdown();
+                if (next != null) {
+                    playVideoItem(next);
+                }
+            });
+            setupButtonFocusAnimation(btnUpNextPlayNow);
+        }
+        if (btnUpNextCancel != null) {
+            btnUpNextCancel.setOnClickListener(v -> {
+                cancelUpNextCountdown();
+                showHud();
+                if (btnPlayPause != null) btnPlayPause.requestFocus();
+            });
+            setupButtonFocusAnimation(btnUpNextCancel);
+        }
 
         if (btnFullscreenToggle != null) {
             if (DeviceUtils.isTv(this)) {
                 btnFullscreenToggle.setVisibility(View.GONE);
             } else {
                 btnFullscreenToggle.setOnClickListener(v -> {
+                    handler.removeCallbacks(releasePortraitLockRunnable);
                     if (DeviceUtils.isPortrait(this)) {
                         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
                     } else {
                         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
+                        handler.postDelayed(releasePortraitLockRunnable, 1500L);
                     }
                 });
             }
@@ -556,6 +762,12 @@ public class PlayerActivity extends AppCompatActivity {
 
         if (btnPortraitFavorite != null) {
             btnPortraitFavorite.setOnClickListener(v -> toggleFavorite());
+        }
+        if (btnPortraitWatchLater != null) {
+            btnPortraitWatchLater.setOnClickListener(v -> toggleWatchLater());
+        }
+        if (btnPortraitAudioOnly != null) {
+            btnPortraitAudioOnly.setOnClickListener(v -> toggleAudioOnlyMode());
         }
         if (btnPortraitQuality != null) {
             btnPortraitQuality.setOnClickListener(v -> showQualityDialog());
@@ -665,7 +877,7 @@ public class PlayerActivity extends AppCompatActivity {
         setupButtonFocusAnimation(btnHudDislike);
         setupButtonFocusAnimation(btnSubtitles);
         setupButtonFocusAnimation(btnFavorite);
-        setupButtonFocusAnimation(btnSettingTop);
+        setupButtonFocusAnimation(btnAudioOnly);
         setupButtonFocusAnimation(btnHudInfo);
         setupButtonFocusAnimation(btnSleepTimer);
 
@@ -775,7 +987,7 @@ public class PlayerActivity extends AppCompatActivity {
             if (btnHudDislike != null) btnHudDislike.setVisibility(View.GONE);
             if (btnSubtitles != null) btnSubtitles.setVisibility(View.GONE);
             if (btnFavorite != null) btnFavorite.setVisibility(View.GONE);
-            if (btnSettingTop != null) btnSettingTop.setVisibility(View.GONE);
+            if (btnAudioOnly != null) btnAudioOnly.setVisibility(View.GONE);
             if (btnHudInfo != null) btnHudInfo.setVisibility(View.GONE);
             if (btnTvErrorLog != null) btnTvErrorLog.setVisibility(View.GONE);
             if (btnSleepTimer != null) btnSleepTimer.setVisibility(View.GONE);
@@ -790,12 +1002,16 @@ public class PlayerActivity extends AppCompatActivity {
         if (btnHudLike != null) btnHudLike.setVisibility(View.VISIBLE);
         if (btnHudDislike != null) btnHudDislike.setVisibility(View.VISIBLE);
         if (btnFavorite != null) btnFavorite.setVisibility(View.VISIBLE);
-        if (btnSettingTop != null) btnSettingTop.setVisibility(View.VISIBLE);
+        if (btnAudioOnly != null) btnAudioOnly.setVisibility(View.VISIBLE);
         if (btnHudInfo != null) btnHudInfo.setVisibility(View.VISIBLE);
         if (btnTvErrorLog != null) btnTvErrorLog.setVisibility(View.VISIBLE);
         if (btnSleepTimer != null) btnSleepTimer.setVisibility(View.VISIBLE);
         if (tvSleepTimerBadge != null) {
-            tvSleepTimerBadge.setVisibility(sleepTimerEndTimeMs > 0 ? View.VISIBLE : View.GONE);
+            boolean timerActive = SleepTimerManager.getInstance().isActive();
+            tvSleepTimerBadge.setVisibility(timerActive ? View.VISIBLE : View.GONE);
+            if (timerActive) {
+                tvSleepTimerBadge.setText(SleepTimerManager.getInstance().formatRemainingShort());
+            }
         }
         if (tvRemainingTime != null) {
             tvRemainingTime.setVisibility(isCurrentLive ? View.GONE : View.VISIBLE);
@@ -923,6 +1139,10 @@ public class PlayerActivity extends AppCompatActivity {
                         relatedVideoAdapter.setWatchProgressMap(map);
                         relatedVideoAdapter.notifyDataSetChanged();
                     }
+                    if (portraitRelatedAdapter != null) {
+                        portraitRelatedAdapter.setWatchProgressMap(map);
+                        portraitRelatedAdapter.notifyDataSetChanged();
+                    }
                 });
             } catch (Throwable ignored) {
             }
@@ -989,6 +1209,28 @@ public class PlayerActivity extends AppCompatActivity {
         scheduleHideHud();
     }
 
+    private void updateSleepTimerUi(boolean active, long remainingMs) {
+        String shortText = active ? SleepTimerManager.formatRemainingShort(remainingMs) : "";
+        boolean showBadge = active && (DeviceUtils.isTv(this) || !DeviceUtils.isPortrait(this));
+        if (tvSleepTimerBadge != null) {
+            tvSleepTimerBadge.setVisibility(showBadge ? View.VISIBLE : View.GONE);
+            if (showBadge) {
+                tvSleepTimerBadge.setText(shortText);
+            }
+        }
+        if (btnSleepTimer != null) {
+            btnSleepTimer.setSelected(active);
+            btnSleepTimer.setColorFilter(active
+                    ? ContextCompat.getColor(this, R.color.tv_focus_cyan)
+                    : Color.WHITE);
+        }
+        if (btnPortraitTimer != null) {
+            btnPortraitTimer.setText(active ? "⏰ " + shortText : "⏰ Hẹn giờ");
+            btnPortraitTimer.setTextColor(ContextCompat.getColor(this,
+                    active ? R.color.tv_focus_cyan : R.color.text_white));
+        }
+    }
+
     private void showSleepTimerDialog() {
         final String[] options = {
                 "Tắt hẹn giờ",
@@ -1001,47 +1243,111 @@ public class PlayerActivity extends AppCompatActivity {
         };
         final int[] minutes = { 0, 15, 30, 45, 60, 90, 120 };
 
+        String title = SleepTimerManager.getInstance().isActive()
+                ? "⏰ Hẹn giờ tắt (Còn " + SleepTimerManager.getInstance().formatRemainingShort() + ")"
+                : "⏰ Hẹn giờ tắt ứng dụng";
+
         showManagedDialog(new AlertDialog.Builder(this, R.style.DarkAlertDialog)
-                .setTitle("⏰ Hẹn giờ tắt ứng dụng")
+                .setTitle(title)
                 .setItems(options, (dialog, which) -> {
                     dialog.dismiss();
-                    sleepTimerHandler.removeCallbacks(sleepTimerRunnable);
                     if (which == 0) {
-                        sleepTimerEndTimeMs = 0;
-                        if (btnSleepTimer != null) {
-                            btnSleepTimer.setSelected(false);
-                            btnSleepTimer.setColorFilter(Color.WHITE);
-                        }
-                        if (tvSleepTimerBadge != null) {
-                            tvSleepTimerBadge.setVisibility(View.GONE);
-                        }
-                        if (btnPortraitTimer != null) {
-                            btnPortraitTimer.setText("⏰ Hẹn giờ");
-                            btnPortraitTimer.setTextColor(getResources().getColor(R.color.text_white));
-                        }
+                        SleepTimerManager.getInstance().cancel();
                         Toast.makeText(PlayerActivity.this, "Đã tắt bộ hẹn giờ ngủ", Toast.LENGTH_SHORT).show();
                     } else {
                         int selectedMinutes = minutes[which];
-                        sleepTimerEndTimeMs = System.currentTimeMillis() + (selectedMinutes * 60000L);
-                        if (btnSleepTimer != null) {
-                            btnSleepTimer.setSelected(true);
-                            btnSleepTimer.setColorFilter(ContextCompat.getColor(PlayerActivity.this, R.color.tv_focus_cyan));
-                        }
-                        if (tvSleepTimerBadge != null && (DeviceUtils.isTv(PlayerActivity.this) || !DeviceUtils.isPortrait(PlayerActivity.this))) {
-                            tvSleepTimerBadge.setText(selectedMinutes + "p");
-                            tvSleepTimerBadge.setVisibility(View.VISIBLE);
-                        }
-                        if (btnPortraitTimer != null) {
-                            btnPortraitTimer.setText("⏰ " + selectedMinutes + "p");
-                            btnPortraitTimer.setTextColor(getResources().getColor(R.color.tv_focus_cyan));
-                        }
+                        SleepTimerManager.getInstance().startMinutes(selectedMinutes);
                         Toast.makeText(PlayerActivity.this,
                                 "⏰ Sẽ tự động tắt ứng dụng sau " + selectedMinutes + " phút", Toast.LENGTH_LONG).show();
-                        sleepTimerHandler.postDelayed(sleepTimerRunnable, 15000);
                     }
                     scheduleHideHud();
                 })
                 .setNegativeButton("Đóng", (dialog, which) -> dialog.dismiss())
+                .create());
+    }
+
+    private void applySubtitleStyling() {
+        if (playerView == null) return;
+        SubtitleView subtitleView = playerView.getSubtitleView();
+        if (subtitleView == null) return;
+        CaptionStyleCompat style = new CaptionStyleCompat(
+                Color.WHITE,
+                0xB3000000,
+                Color.TRANSPARENT,
+                CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                Color.BLACK,
+                null);
+        subtitleView.setStyle(style);
+        subtitleView.setApplyEmbeddedStyles(false);
+        subtitleView.setApplyEmbeddedFontSizes(false);
+        subtitleView.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, captionSizeSp);
+    }
+
+    private boolean hasNativeVietnameseCaption() {
+        for (CaptionTrack t : captionTracks) {
+            if (t != null && t.getLanguageCode().toLowerCase(Locale.US).startsWith("vi")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void restoreSavedCaptionPreference() {
+        selectedCaptionIndex = -1;
+        isAutoTranslateCaptionVi = false;
+        attachedSubtitleKey = "";
+        if (captionTracks.isEmpty()) {
+            return;
+        }
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String savedLang = prefs.getString(KEY_CAPTION_LANG, "OFF");
+        if (savedLang == null || savedLang.isEmpty() || "OFF".equalsIgnoreCase(savedLang)) {
+            return;
+        }
+        if ("AUTO_VI".equalsIgnoreCase(savedLang)) {
+            for (int i = 0; i < captionTracks.size(); i++) {
+                if (captionTracks.get(i).getLanguageCode().toLowerCase(Locale.US).startsWith("vi")) {
+                    selectedCaptionIndex = i;
+                    isAutoTranslateCaptionVi = false;
+                    return;
+                }
+            }
+            selectedCaptionIndex = 0;
+            isAutoTranslateCaptionVi = true;
+            return;
+        }
+        String normSaved = savedLang.toLowerCase(Locale.US);
+        for (int i = 0; i < captionTracks.size(); i++) {
+            String code = captionTracks.get(i).getLanguageCode().toLowerCase(Locale.US);
+            if (code.equals(normSaved) || code.startsWith(normSaved + "-") || normSaved.startsWith(code + "-")) {
+                selectedCaptionIndex = i;
+                isAutoTranslateCaptionVi = false;
+                return;
+            }
+        }
+    }
+
+    private void showCaptionFontSizeDialog() {
+        int currentIdx = 1;
+        for (int i = 0; i < CAPTION_FONT_SIZES_SP.length; i++) {
+            if (CAPTION_FONT_SIZES_SP[i] == captionSizeSp) {
+                currentIdx = i;
+                break;
+            }
+        }
+        showManagedDialog(new AlertDialog.Builder(this, R.style.DarkAlertDialog)
+                .setTitle("🔤 Cỡ chữ phụ đề")
+                .setSingleChoiceItems(CAPTION_FONT_SIZE_LABELS, currentIdx, (dialog, which) -> {
+                    dialog.dismiss();
+                    captionSizeSp = CAPTION_FONT_SIZES_SP[which];
+                    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                            .putInt(KEY_CAPTION_SIZE_SP, captionSizeSp).apply();
+                    applySubtitleStyling();
+                    Toast.makeText(PlayerActivity.this, "Đã đổi cỡ chữ phụ đề: " + CAPTION_FONT_SIZE_LABELS[which],
+                            Toast.LENGTH_SHORT).show();
+                    scheduleHideHud();
+                })
+                .setNegativeButton("Đóng", (d, w) -> d.dismiss())
                 .create());
     }
 
@@ -1051,34 +1357,76 @@ public class PlayerActivity extends AppCompatActivity {
             return;
         }
 
+        final boolean offerAutoVi = !hasNativeVietnameseCaption();
         List<String> items = new ArrayList<>();
         items.add("Tắt phụ đề" + (selectedCaptionIndex == -1 ? "  ✓" : ""));
+        if (offerAutoVi) {
+            boolean isAutoViSel = selectedCaptionIndex >= 0 && isAutoTranslateCaptionVi;
+            items.add("🌐 Dịch tự động sang Tiếng Việt (VI)" + (isAutoViSel ? "  ✓" : ""));
+        }
+        int trackOffset = offerAutoVi ? 2 : 1;
         for (int i = 0; i < captionTracks.size(); i++) {
             CaptionTrack track = captionTracks.get(i);
-            boolean isSelected = (i == selectedCaptionIndex);
+            boolean isSelected = (i == selectedCaptionIndex && !isAutoTranslateCaptionVi);
             items.add(track.getName() + " (" + track.getLanguageCode() + ")" + (isSelected ? "  ✓" : ""));
         }
 
         String[] itemArray = items.toArray(new String[0]);
-        int checkedItem = selectedCaptionIndex + 1;
+        int checkedItem;
+        if (selectedCaptionIndex == -1) {
+            checkedItem = 0;
+        } else if (offerAutoVi && isAutoTranslateCaptionVi) {
+            checkedItem = 1;
+        } else {
+            checkedItem = selectedCaptionIndex + trackOffset;
+        }
 
         showManagedDialog(new AlertDialog.Builder(this, R.style.DarkAlertDialog)
                 .setTitle("💬 Phụ đề (Subtitles / CC)")
                 .setSingleChoiceItems(itemArray, checkedItem, (dialog, which) -> {
                     dialog.dismiss();
+                    SharedPreferences.Editor editor = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit();
                     if (which == 0) {
                         selectedCaptionIndex = -1;
+                        isAutoTranslateCaptionVi = false;
+                        editor.putString(KEY_CAPTION_LANG, "OFF").apply();
+                        setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true);
+                        updateSubtitlesButtonUi();
                         Toast.makeText(this, "Đã tắt phụ đề", Toast.LENGTH_SHORT).show();
-                    } else {
-                        selectedCaptionIndex = which - 1;
-                        CaptionTrack track = captionTracks.get(selectedCaptionIndex);
-                        Toast.makeText(this, "Đã bật phụ đề: " + track.getName(), Toast.LENGTH_SHORT).show();
+                        scheduleHideHud();
+                        return;
                     }
+                    int nextTrackIdx;
+                    boolean nextAutoVi;
+                    String label;
+                    if (offerAutoVi && which == 1) {
+                        nextTrackIdx = 0;
+                        nextAutoVi = true;
+                        label = "Dịch tự động Tiếng Việt";
+                        editor.putString(KEY_CAPTION_LANG, "AUTO_VI").apply();
+                    } else {
+                        nextTrackIdx = which - trackOffset;
+                        nextAutoVi = false;
+                        CaptionTrack track = captionTracks.get(nextTrackIdx);
+                        label = track.getName();
+                        editor.putString(KEY_CAPTION_LANG, track.getLanguageCode()).apply();
+                    }
+                    selectedCaptionIndex = nextTrackIdx;
+                    isAutoTranslateCaptionVi = nextAutoVi;
+                    String desiredKey = nextTrackIdx + ":" + nextAutoVi;
                     updateSubtitlesButtonUi();
-                    long currentPos = player != null ? Math.max(0, player.getCurrentPosition()) : 0;
-                    playCurrentOption(currentPos);
+                    applySubtitleStyling();
+                    Toast.makeText(this, "Đã bật phụ đề: " + label, Toast.LENGTH_SHORT).show();
+                    if (desiredKey.equals(attachedSubtitleKey)) {
+                        // Seamless toggle without tearing down ExoPlayer or rebuffering
+                        setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false);
+                    } else {
+                        long currentPos = player != null ? Math.max(0, player.getCurrentPosition()) : 0;
+                        playCurrentOption(currentPos);
+                    }
                     scheduleHideHud();
                 })
+                .setNeutralButton("🔤 Cỡ chữ (" + captionSizeSp + "sp)", (dialog, which) -> showCaptionFontSizeDialog())
                 .setNegativeButton("Đóng", (dialog, which) -> dialog.dismiss())
                 .create());
     }
@@ -1088,9 +1436,10 @@ public class PlayerActivity extends AppCompatActivity {
         boolean isPhonePortrait = !DeviceUtils.isTv(this) && DeviceUtils.isPortrait(this);
         int visibility = hasCaptions ? View.VISIBLE : View.GONE;
         boolean enabled = hasCaptions && selectedCaptionIndex >= 0 && selectedCaptionIndex < captionTracks.size();
-        String label = enabled
-                ? "💬 CC: " + captionTracks.get(selectedCaptionIndex).getLanguageCode().toUpperCase(Locale.getDefault())
-                : "💬 Phụ đề";
+        String code = enabled
+                ? (isAutoTranslateCaptionVi ? "VI*" : captionTracks.get(selectedCaptionIndex).getLanguageCode().toUpperCase(Locale.getDefault()))
+                : "";
+        String label = enabled ? "💬 CC: " + code : "💬 Phụ đề";
         int portraitColor = ContextCompat.getColor(this, enabled ? R.color.tv_focus_cyan : R.color.text_white);
 
         if (btnSubtitles != null) {
@@ -1104,6 +1453,265 @@ public class PlayerActivity extends AppCompatActivity {
             btnPortraitSubtitles.setVisibility(visibility);
             btnPortraitSubtitles.setText(label);
             btnPortraitSubtitles.setTextColor(portraitColor);
+        }
+    }
+
+    private void setTrackTypeDisabled(int trackType, boolean disabled) {
+        if (trackSelector == null || player == null) {
+            return;
+        }
+        try {
+            DefaultTrackSelector.ParametersBuilder builder = trackSelector.buildUponParameters();
+            int count = player.getRendererCount();
+            for (int i = 0; i < count; i++) {
+                if (player.getRendererType(i) == trackType) {
+                    builder.setRendererDisabled(i, disabled);
+                }
+            }
+            trackSelector.setParameters(builder);
+        } catch (Throwable t) {
+            Log.w(TAG, "setTrackTypeDisabled failed: " + t.getMessage());
+        }
+    }
+
+    private void toggleAudioOnlyMode() {
+        setAudioOnlyMode(!isAudioOnlyMode);
+    }
+
+    private void setAudioOnlyMode(boolean enabled) {
+        isAudioOnlyMode = enabled;
+        setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, enabled);
+        updateAudioOnlyUi();
+        updateAudioOnlyOverlayMeta();
+        if (layoutAudioOnlyOverlay != null) {
+            layoutAudioOnlyOverlay.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        }
+        handler.removeCallbacks(audioOnlyDriftRunnable);
+        if (enabled) {
+            hideHudInternal(true);
+            handler.postDelayed(audioOnlyDriftRunnable, 30_000L);
+            Toast.makeText(this, "🎧 Chế độ Chỉ âm thanh — Bấm phím bất kỳ hoặc chạm để bật lại hình",
+                    Toast.LENGTH_SHORT).show();
+        } else {
+            if (layoutAudioOnlyContent != null) {
+                layoutAudioOnlyContent.animate().translationX(0).translationY(0).setDuration(200).start();
+            }
+            showHud();
+            scheduleHideHud();
+        }
+    }
+
+    private void updateAudioOnlyUi() {
+        int activeColor = ContextCompat.getColor(this, R.color.tv_focus_cyan);
+        if (btnAudioOnly != null) {
+            btnAudioOnly.setSelected(isAudioOnlyMode);
+            btnAudioOnly.setColorFilter(isAudioOnlyMode ? activeColor : Color.WHITE);
+        }
+        if (btnPortraitAudioOnly != null) {
+            btnPortraitAudioOnly.setText(isAudioOnlyMode ? "🎧 Đang tắt hình" : "🎧 Chỉ âm thanh");
+            btnPortraitAudioOnly.setTextColor(isAudioOnlyMode ? activeColor
+                    : ContextCompat.getColor(this, R.color.text_white));
+        }
+    }
+
+    private void updateAudioOnlyOverlayMeta() {
+        if (videoItem == null) return;
+        if (tvAudioOnlyTitle != null) {
+            String t = !enrichedTitle.isEmpty() ? enrichedTitle : videoItem.getTitle();
+            tvAudioOnlyTitle.setText(t);
+        }
+        if (tvAudioOnlyChannel != null) {
+            String c = !enrichedChannel.isEmpty() ? enrichedChannel : videoItem.getChannelTitle();
+            tvAudioOnlyChannel.setText(c);
+        }
+    }
+
+    private void updateWatchLaterUi() {
+        if (btnPortraitWatchLater == null || videoItem == null || dbExecutor.isShutdown()) return;
+        final String targetVid = videoItem.getVideoId();
+        final int loadGen = videoLoadGeneration;
+        dbExecutor.execute(() -> {
+            try {
+                final boolean saved = HistoryDbHelper.getInstance(PlayerActivity.this).isWatchLater(targetVid);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || loadGen != videoLoadGeneration) return;
+                    isWatchLaterSaved = saved;
+                    if (btnPortraitWatchLater != null) {
+                        btnPortraitWatchLater.setText(saved ? "✓ Đã lưu Xem sau" : "🕒 Xem sau");
+                        btnPortraitWatchLater.setTextColor(ContextCompat.getColor(PlayerActivity.this,
+                                saved ? R.color.tv_focus_cyan : R.color.text_white));
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    private void toggleWatchLater() {
+        if (videoItem == null || dbExecutor.isShutdown()) return;
+        final VideoItem target = videoItem;
+        final int loadGen = videoLoadGeneration;
+        dbExecutor.execute(() -> {
+            try {
+                final boolean added = HistoryDbHelper.getInstance(PlayerActivity.this).toggleWatchLater(target);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || loadGen != videoLoadGeneration) return;
+                    isWatchLaterSaved = added;
+                    if (btnPortraitWatchLater != null) {
+                        btnPortraitWatchLater.setText(added ? "✓ Đã lưu Xem sau" : "🕒 Xem sau");
+                        btnPortraitWatchLater.setTextColor(ContextCompat.getColor(PlayerActivity.this,
+                                added ? R.color.tv_focus_cyan : R.color.text_white));
+                    }
+                    Toast.makeText(PlayerActivity.this,
+                            added ? "🕒 Đã thêm vào danh sách Xem sau" : "Đã xóa khỏi danh sách Xem sau",
+                            Toast.LENGTH_SHORT).show();
+                });
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    private void setTouchLocked(boolean locked) {
+        isTouchLocked = locked;
+        handler.removeCallbacks(hideUnlockPillRunnable);
+        if (viewTouchLockShield != null) {
+            viewTouchLockShield.setVisibility(locked ? View.VISIBLE : View.GONE);
+        }
+        if (locked) {
+            hideHudInternal(true);
+            showUnlockPillTemporarily();
+        } else {
+            if (btnUnlockTouchOverlay != null) {
+                btnUnlockTouchOverlay.setVisibility(View.GONE);
+            }
+            showHud();
+            scheduleHideHud();
+        }
+    }
+
+    private void showUnlockPillTemporarily() {
+        if (!isTouchLocked || btnUnlockTouchOverlay == null) return;
+        btnUnlockTouchOverlay.setVisibility(View.VISIBLE);
+        handler.removeCallbacks(hideUnlockPillRunnable);
+        handler.postDelayed(hideUnlockPillRunnable, 3000L);
+    }
+
+    private void startUpNextCountdown(VideoItem nextItem) {
+        if (nextItem == null || isFinishing() || isDestroyed()) return;
+        if (isAudioOnlyMode) {
+            // In Audio-Only mode, keep screen pitch black and move directly to next track
+            Toast.makeText(this, "▶ Tiếp theo: " + nextItem.getTitle(), Toast.LENGTH_SHORT).show();
+            playVideoItem(nextItem);
+            return;
+        }
+        pendingUpNextVideo = nextItem;
+        upNextCountdownSec = 5;
+        isUpNextVisible = true;
+        hideHudInternal(true);
+        if (tvUpNextCountdown != null) {
+            tvUpNextCountdown.setText("▶ TIẾP THEO • Tự động phát sau " + upNextCountdownSec + "s");
+        }
+        if (tvUpNextTitle != null) {
+            tvUpNextTitle.setText(nextItem.getTitle());
+        }
+        if (tvUpNextChannel != null) {
+            tvUpNextChannel.setText(nextItem.getChannelTitle());
+        }
+        if (ivUpNextThumb != null) {
+            try {
+                Glide.with(this)
+                        .asBitmap()
+                        .load(nextItem.getThumbnailUrl())
+                        .override(224, 126)
+                        .centerCrop()
+                        .into(ivUpNextThumb);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (layoutUpNextOverlay != null) {
+            layoutUpNextOverlay.setVisibility(View.VISIBLE);
+        }
+        if (btnUpNextPlayNow != null) {
+            btnUpNextPlayNow.requestFocus();
+        }
+        handler.removeCallbacks(upNextCountdownRunnable);
+        handler.postDelayed(upNextCountdownRunnable, 1000L);
+    }
+
+    private void cancelUpNextCountdown() {
+        isUpNextVisible = false;
+        pendingUpNextVideo = null;
+        handler.removeCallbacks(upNextCountdownRunnable);
+        if (layoutUpNextOverlay != null) {
+            layoutUpNextOverlay.setVisibility(View.GONE);
+        }
+    }
+
+    private boolean isCurrentlyInPipMode() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode();
+    }
+
+    private boolean isPipSupported() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || DeviceUtils.isTv(this)) {
+            return false;
+        }
+        try {
+            return getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void enterPipIfSupported() {
+        if (!isPipSupported() || isFinishing() || isDestroyed()) {
+            return;
+        }
+        try {
+            Api26PipHelper.enterPip(this);
+        } catch (Throwable t) {
+            Log.w(TAG, "enterPipIfSupported failed: " + t.getMessage());
+        }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
+    private static final class Api26PipHelper {
+        static void enterPip(AppCompatActivity activity) {
+            android.app.PictureInPictureParams params = new android.app.PictureInPictureParams.Builder()
+                    .setAspectRatio(new android.util.Rational(16, 9))
+                    .build();
+            activity.enterPictureInPictureMode(params);
+        }
+    }
+
+    private static final class PortraitHeaderAdapter extends RecyclerView.Adapter<PortraitHeaderAdapter.VH> {
+        private final View headerView;
+
+        PortraitHeaderAdapter(View headerView) {
+            this.headerView = headerView;
+        }
+
+        @Override
+        public VH onCreateViewHolder(ViewGroup parent, int viewType) {
+            ViewParent existingParent = headerView.getParent();
+            if (existingParent instanceof ViewGroup) {
+                ((ViewGroup) existingParent).removeView(headerView);
+            }
+            return new VH(headerView);
+        }
+
+        @Override
+        public void onBindViewHolder(VH holder, int position) {
+        }
+
+        @Override
+        public int getItemCount() {
+            return 1;
+        }
+
+        static final class VH extends RecyclerView.ViewHolder {
+            VH(View itemView) {
+                super(itemView);
+            }
         }
     }
 
@@ -1191,6 +1799,13 @@ public class PlayerActivity extends AppCompatActivity {
         pendingSeekHoldTargetMs = 0L;
         pendingSeekHoldUntilMs = 0L;
         pendingInitialResumePosMs = 0L;
+        hasAppliedInitialResume = false;
+        dpadSeekPendingTargetMs = -1L;
+        dpadSeekConsecutiveCount = 0;
+        dpadSeekLastDirection = 0;
+        handler.removeCallbacks(commitDpadSeekRunnable);
+        cancelUpNextCountdown();
+        YouTubeApi.getInstance().cancelCallsByTag(YouTubeApi.TAG_RELATED_CALL);
         activeTouchGesture = TouchGestureMode.NONE;
         lastDoubleTapTimeMs = 0L;
         hideTouchFeedbackAnimated();
@@ -1207,6 +1822,8 @@ public class PlayerActivity extends AppCompatActivity {
             } catch (Throwable ignored) {}
         }
         this.selectedCaptionIndex = -1;
+        this.isAutoTranslateCaptionVi = false;
+        this.attachedSubtitleKey = "";
         this.captionTracks.clear();
         this.isLiked = false;
         this.isDisliked = false;
@@ -1240,8 +1857,10 @@ public class PlayerActivity extends AppCompatActivity {
         loadHudChannelAvatar();
         updateHudLayoutState();
         bindPortraitDetails();
+        updateAudioOnlyOverlayMeta();
 
         updateFavoriteUi();
+        updateWatchLaterUi();
         updatePortraitButtons();
         recordWatchHistory();
         loadVideoStreams();
@@ -1302,8 +1921,13 @@ public class PlayerActivity extends AppCompatActivity {
 
         // Lock CPU & Wi-Fi so TV boxes never sleep or drop internet during playback
         player.setWakeMode(C.WAKE_MODE_NETWORK);
+        player.setHandleAudioBecomingNoisy(true);
         playerView.setPlayer(player);
         playerView.setResizeMode(RESIZE_MODES[currentResizeModeIndex]);
+        applySubtitleStyling();
+        if (isAudioOnlyMode) {
+            setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true);
+        }
 
         // Configure audio attributes explicitly for TV media playback
         AudioAttributes audioAttributes = new AudioAttributes.Builder()
@@ -1394,10 +2018,7 @@ public class PlayerActivity extends AppCompatActivity {
                     updateTimeline(player.getCurrentPosition(), player.getDuration());
                 } else if (playbackState == Player.STATE_ENDED) {
                     if (isAutoplayEnabled && !relatedVideosList.isEmpty()) {
-                        VideoItem nextItem = relatedVideosList.get(0);
-                        Toast.makeText(PlayerActivity.this, "▶ Tự động phát: " + nextItem.getTitle(),
-                                Toast.LENGTH_SHORT).show();
-                        playVideoItem(nextItem);
+                        startUpNextCountdown(relatedVideosList.get(0));
                     } else {
                         showHud();
                         btnPlayPause.requestFocus();
@@ -2243,9 +2864,25 @@ public class PlayerActivity extends AppCompatActivity {
         dbExecutor.execute(() -> {
             try {
                 HistoryDbHelper db = HistoryDbHelper.getInstance(PlayerActivity.this);
-                long savedPos = db.getSavedPlaybackPosition(vid);
+                final long savedPos = db.getSavedPlaybackPosition(vid);
                 if (loadGen == videoLoadGeneration) {
                     pendingInitialResumePosMs = savedPos;
+                    if (savedPos > 8000L) {
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed() || loadGen != videoLoadGeneration
+                                    || isCurrentLive || hasAppliedInitialResume || player == null) {
+                                return;
+                            }
+                            if (player.getPlaybackState() != Player.STATE_IDLE
+                                    && player.getCurrentPosition() < 4500L) {
+                                hasAppliedInitialResume = true;
+                                pendingInitialResumePosMs = 0L;
+                                seekToPositionMs(savedPos, false);
+                                Toast.makeText(PlayerActivity.this,
+                                        "⏩ Tiếp tục từ " + stringForTime(savedPos), Toast.LENGTH_SHORT).show();
+                            }
+                        });
+                    }
                 }
                 db.recordWatch(targetItem);
             } catch (Exception e) {
@@ -2316,6 +2953,7 @@ public class PlayerActivity extends AppCompatActivity {
                             enrichedPublishDate = result.publishDate != null ? result.publishDate : "";
                             updateTvHeaderMeta();
                             bindPortraitDetails();
+                            updateAudioOnlyOverlayMeta();
 
                             isCurrentLive = result.isLive;
                             if (tvLiveBadge != null) {
@@ -2327,9 +2965,11 @@ public class PlayerActivity extends AppCompatActivity {
                                 tvTotalDuration.setText("TRỰC TIẾP");
                                 if (tvRemainingTime != null) tvRemainingTime.setVisibility(View.GONE);
                                 seekBarTimeline.setEnabled(false);
+                                seekBarTimeline.setFocusable(false);
                             } else {
                                 if (tvTimeSeparator != null) tvTimeSeparator.setVisibility(View.VISIBLE);
                                 seekBarTimeline.setEnabled(true);
+                                seekBarTimeline.setFocusable(true);
                             }
                             updateHudLayoutState();
 
@@ -2337,6 +2977,7 @@ public class PlayerActivity extends AppCompatActivity {
                             if (result.captions != null && !result.captions.isEmpty()) {
                                 captionTracks.addAll(result.captions);
                             }
+                            restoreSavedCaptionPreference();
                             updateSubtitlesButtonUi();
 
                             streamOptions.clear();
@@ -2393,8 +3034,15 @@ public class PlayerActivity extends AppCompatActivity {
                             }
 
                             long startSeekPosMs = isCurrentLive ? 0L : pendingInitialResumePosMs;
+                            if (startSeekPosMs > 8000L) {
+                                hasAppliedInitialResume = true;
+                            }
                             pendingInitialResumePosMs = 0L;
                             playCurrentOption(startSeekPosMs);
+                            if (startSeekPosMs > 8000L) {
+                                Toast.makeText(PlayerActivity.this,
+                                        "⏩ Tiếp tục từ " + stringForTime(startSeekPosMs), Toast.LENGTH_SHORT).show();
+                            }
                             handler.post(updateProgressRunnable);
                             scheduleHideHud();
                         } catch (Throwable t) {
@@ -2522,6 +3170,10 @@ public class PlayerActivity extends AppCompatActivity {
                 Toast.makeText(this, "Không tạo được luồng phát", Toast.LENGTH_SHORT).show();
                 return;
             }
+            if (isAudioOnlyMode) {
+                setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true);
+            }
+            setTrackTypeDisabled(C.TRACK_TYPE_TEXT, selectedCaptionIndex < 0);
 
             // Pass initial seek position directly so ExoPlayer initialises timeline at the
             // target position
@@ -2805,7 +3457,8 @@ public class PlayerActivity extends AppCompatActivity {
             }
         }
 
-        // 3. Attach Subtitles if user enabled
+        // 3. Attach Subtitles if user enabled (with auto-translate VI & non-fatal load errors)
+        attachedSubtitleKey = "";
         if (baseSource != null && selectedCaptionIndex >= 0 && selectedCaptionIndex < captionTracks.size()) {
             try {
                 CaptionTrack track = captionTracks.get(selectedCaptionIndex);
@@ -2815,15 +3468,22 @@ public class PlayerActivity extends AppCompatActivity {
                 } else {
                     subUrl += (subUrl.contains("?") ? "&" : "?") + "fmt=vtt";
                 }
+                if (isAutoTranslateCaptionVi) {
+                    subUrl = PlayerTouchMath.buildAutoTranslatedCaptionUrl(subUrl, "vi");
+                }
+                String effectiveLang = isAutoTranslateCaptionVi ? "vi" : track.getLanguageCode();
+                String effectiveLabel = isAutoTranslateCaptionVi ? "Tiếng Việt (Tự dịch)" : track.getName();
                 MediaItem.SubtitleConfiguration subtitleConfig = new MediaItem.SubtitleConfiguration.Builder(
                         Uri.parse(subUrl))
                         .setMimeType(MimeTypes.TEXT_VTT)
-                        .setLanguage(track.getLanguageCode())
-                        .setLabel(track.getName())
+                        .setLanguage(effectiveLang)
+                        .setLabel(effectiveLabel)
                         .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                         .build();
                 SingleSampleMediaSource subtitleSource = new SingleSampleMediaSource.Factory(dataSourceFactory)
+                        .setTreatLoadErrorsAsEndOfStream(true)
                         .createMediaSource(subtitleConfig, C.TIME_UNSET);
+                attachedSubtitleKey = selectedCaptionIndex + ":" + isAutoTranslateCaptionVi;
                 return new MergingMediaSource(true, false, baseSource, subtitleSource);
             } catch (Throwable t) {
                 Log.e(TAG, "Error attaching subtitle source", t);
@@ -3155,7 +3815,15 @@ public class PlayerActivity extends AppCompatActivity {
             }
         }
 
-        // 2. Priority 1 (Super smooth & sharp 720p HD H.264 - Best balance for KitKat 4.4 & Smart TV):
+        // 2. AUTO selection: Modern phones (!isUltraLiteMode) prefer 1080p FHD first;
+        // KitKat / TV Ultra-Lite prefers 720p HD first for guaranteed 0% frame drops.
+        if (!isUltraLiteMode) {
+            int fhdH264 = findFirstMatchingStream("1080", true, false);
+            if (fhdH264 != -1) {
+                return fhdH264;
+            }
+        }
+
         int hdH264 = findFirstMatchingStream("720", true, false);
         if (hdH264 != -1) {
             return hdH264;
@@ -3163,15 +3831,6 @@ public class PlayerActivity extends AppCompatActivity {
         int hdProgressive = findFirstMatchingStream("720", true, true);
         if (hdProgressive != -1) {
             return hdProgressive;
-        }
-
-        // Priority 3: 1080p FHD H.264 (Maximum sharpness, skipped in Ultra-Lite Mode to
-        // guarantee 0% frame drops on 512MB RAM TV)
-        if (!isUltraLiteMode) {
-            int fhdH264 = findFirstMatchingStream("1080", true, false);
-            if (fhdH264 != -1) {
-                return fhdH264;
-            }
         }
 
         // Priority 4: 480p H.264 (Extremely smooth on 512MB RAM TV Box & weak TV Wi-Fi)
@@ -3385,12 +4044,10 @@ public class PlayerActivity extends AppCompatActivity {
         seekBarTimeline.setOnKeyListener((v, keyCode, event) -> {
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
                 if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
-                    seekRelative(-10000);
-                    showHud();
+                    handleDpadSeekStep(-1);
                     return true;
                 } else if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                    seekRelative(10000);
-                    showHud();
+                    handleDpadSeekStep(1);
                     return true;
                 }
             }
@@ -3688,6 +4345,12 @@ public class PlayerActivity extends AppCompatActivity {
             int progress = PlayerTouchMath.calculateProgressForPositionMs(
                     displayPos, seekBarTimeline.getMax(), effectiveDuration);
             seekBarTimeline.setProgress(progress);
+            if (player != null) {
+                long bufferedPos = Math.max(displayPos, player.getBufferedPosition());
+                int secondary = PlayerTouchMath.calculateProgressForPositionMs(
+                        bufferedPos, seekBarTimeline.getMax(), effectiveDuration);
+                seekBarTimeline.setSecondaryProgress(secondary);
+            }
             tvCurrentTime.setText(stringForTime(displayPos));
             tvTotalDuration.setText(stringForTime(effectiveDuration));
             if (tvRemainingTime != null) {
@@ -3775,7 +4438,61 @@ public class PlayerActivity extends AppCompatActivity {
         seekToPositionMs(basePos + offsetMs, false);
     }
 
+    /**
+     * SmartTube debounced progressive D-Pad seek:
+     * Steps 1-3 = 10s, 4-7 = 30s, 8+ = 60s; updates timeline preview instantly and commits
+     * a single ExoPlayer seekTo() 400ms after the user stops tapping.
+     */
+    private void handleDpadSeekStep(int direction) {
+        if (player == null) {
+            return;
+        }
+        if (isCurrentLive) {
+            Toast.makeText(this, "🔴 Đang phát trực tiếp", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        long dur = getEffectiveDurationMs();
+        if (dpadSeekPendingTargetMs >= 0L && dpadSeekLastDirection == direction && (now - dpadSeekLastPressElapsedMs) <= 1200L) {
+            dpadSeekConsecutiveCount++;
+        } else {
+            dpadSeekConsecutiveCount = 1;
+            dpadSeekLastDirection = direction;
+            dpadSeekStartPosMs = (dpadSeekPendingTargetMs >= 0L)
+                    ? dpadSeekPendingTargetMs
+                    : (now < pendingSeekHoldUntilMs ? pendingSeekHoldTargetMs : Math.max(0L, player.getCurrentPosition()));
+            if (dpadSeekPendingTargetMs < 0L) {
+                dpadSeekPendingTargetMs = dpadSeekStartPosMs;
+            }
+        }
+        dpadSeekLastPressElapsedMs = now;
+        long stepMs = PlayerTouchMath.calculateProgressiveSeekDeltaMs(dpadSeekConsecutiveCount, direction);
+        long nextTarget = Math.max(0L, dpadSeekPendingTargetMs + stepMs);
+        if (dur > 0L && nextTarget > dur) {
+            nextTarget = dur;
+        }
+        dpadSeekPendingTargetMs = nextTarget;
+        pendingSeekHoldTargetMs = nextTarget;
+        pendingSeekHoldUntilMs = now + 1500L;
+
+        long totalDelta = nextTarget - dpadSeekStartPosMs;
+        String arrow = totalDelta >= 0L ? "⏩ " : "⏪ ";
+        String preview = arrow + stringForTime(nextTarget)
+                + (dur > 0L ? " / " + stringForTime(dur) : "")
+                + " (" + PlayerTouchMath.formatSignedDelta(totalDelta) + ")";
+        showTouchFeedback(preview, Gravity.CENTER, false);
+        updateTimeline(nextTarget, dur);
+        showHud();
+        scheduleHideHud();
+
+        handler.removeCallbacks(commitDpadSeekRunnable);
+        handler.postDelayed(commitDpadSeekRunnable, 400L);
+    }
+
     private void showHud() {
+        if (isCurrentlyInPipMode() || isAudioOnlyMode || isTouchLocked) {
+            return;
+        }
         layoutHud.animate().cancel();
         layoutHud.animate().withEndAction(null);
         updateHudLayoutState();
@@ -3788,7 +4505,8 @@ public class PlayerActivity extends AppCompatActivity {
     }
 
     private void hideHudInternal(boolean force) {
-        boolean dialogOpen = qualityDialog != null && qualityDialog.isShowing();
+        boolean dialogOpen = (qualityDialog != null && qualityDialog.isShowing())
+                || (activeDialog != null && activeDialog.isShowing());
         if (player != null && !dialogOpen && !isUserSeekingTimeline && (force || player.isPlaying())) {
             handler.removeCallbacks(hideControlsRunnable);
             layoutHud.animate().cancel();
@@ -3826,7 +4544,7 @@ public class PlayerActivity extends AppCompatActivity {
                 || (btnHudDislike != null && btnHudDislike.isFocused())
                 || (btnSubtitles != null && btnSubtitles.isFocused())
                 || (btnFavorite != null && btnFavorite.isFocused())
-                || (btnSettingTop != null && btnSettingTop.isFocused())
+                || (btnAudioOnly != null && btnAudioOnly.isFocused())
                 || (btnHudInfo != null && btnHudInfo.isFocused())
                 || (btnTvErrorLog != null && btnTvErrorLog.isFocused())
                 || (btnSleepTimer != null && btnSleepTimer.isFocused());
@@ -3843,14 +4561,66 @@ public class PlayerActivity extends AppCompatActivity {
                 || v == btnAspectRatio || v == btnCenterSetting || v == btnSearchInPlayer
                 || v == btnPlayPause || v == ivHudChannelAvatar
                 || v == btnHudLike || v == btnHudDislike
-                || v == btnSubtitles || v == btnFavorite || v == btnSettingTop
+                || v == btnSubtitles || v == btnFavorite || v == btnAudioOnly
                 || v == btnHudInfo || v == btnTvErrorLog || v == btnSleepTimer
+                || v == btnPhonePiP || v == btnPhoneTouchLock
                 || v == btnFullscreenToggle || v == layoutHudTeaser;
+    }
+
+    private boolean isSeekBarFocusableNow() {
+        return !isCurrentLive && seekBarTimeline != null && seekBarTimeline.isEnabled() && seekBarTimeline.isFocusable();
     }
 
     // Android TV Remote Control Key Handler
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (isAudioOnlyMode) {
+            if (keyCode == KeyEvent.KEYCODE_VOLUME_UP
+                    || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+                    || keyCode == KeyEvent.KEYCODE_VOLUME_MUTE) {
+                return super.onKeyDown(keyCode, event);
+            }
+            if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+                togglePlayPause();
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_MEDIA_NEXT) {
+                playNextVideo();
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
+                playPreviousVideo();
+                return true;
+            }
+            setAudioOnlyMode(false);
+            return true;
+        }
+        if (isUpNextVisible) {
+            if (keyCode == KeyEvent.KEYCODE_BACK) {
+                cancelUpNextCountdown();
+                showHud();
+                if (btnPlayPause != null) btnPlayPause.requestFocus();
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT && btnUpNextCancel != null) {
+                btnUpNextCancel.requestFocus();
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && btnUpNextPlayNow != null) {
+                btnUpNextPlayNow.requestFocus();
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
+                View focused = getCurrentFocus();
+                if (focused == btnUpNextCancel) {
+                    btnUpNextCancel.performClick();
+                } else if (btnUpNextPlayNow != null) {
+                    btnUpNextPlayNow.performClick();
+                }
+                return true;
+            }
+        }
+
         switch (keyCode) {
             case KeyEvent.KEYCODE_DPAD_CENTER:
             case KeyEvent.KEYCODE_ENTER:
@@ -3868,9 +4638,19 @@ public class PlayerActivity extends AppCompatActivity {
                 return true;
 
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
-            case KeyEvent.KEYCODE_MEDIA_PLAY:
-            case KeyEvent.KEYCODE_MEDIA_PAUSE:
                 togglePlayPause();
+                return true;
+
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+                if (player != null && !player.isPlaying()) {
+                    togglePlayPause();
+                }
+                return true;
+
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                if (player != null && player.isPlaying()) {
+                    togglePlayPause();
+                }
                 return true;
 
             case KeyEvent.KEYCODE_MEDIA_NEXT:
@@ -3883,7 +4663,7 @@ public class PlayerActivity extends AppCompatActivity {
 
             case KeyEvent.KEYCODE_DPAD_LEFT:
                 if (layoutHud.getVisibility() == View.VISIBLE && seekBarTimeline != null && seekBarTimeline.isFocused()) {
-                    seekRelative(-10000);
+                    handleDpadSeekStep(-1);
                     return true;
                 }
                 if (layoutHud.getVisibility() == View.VISIBLE &&
@@ -3893,16 +4673,16 @@ public class PlayerActivity extends AppCompatActivity {
                     scheduleHideHud();
                     return super.onKeyDown(keyCode, event);
                 }
-                seekRelative(-10000);
+                handleDpadSeekStep(-1);
                 return true;
 
             case KeyEvent.KEYCODE_MEDIA_REWIND:
-                seekRelative(-10000);
+                handleDpadSeekStep(-1);
                 return true;
 
             case KeyEvent.KEYCODE_DPAD_RIGHT:
                 if (layoutHud.getVisibility() == View.VISIBLE && seekBarTimeline != null && seekBarTimeline.isFocused()) {
-                    seekRelative(10000);
+                    handleDpadSeekStep(1);
                     return true;
                 }
                 if (layoutHud.getVisibility() == View.VISIBLE &&
@@ -3912,11 +4692,11 @@ public class PlayerActivity extends AppCompatActivity {
                     scheduleHideHud();
                     return super.onKeyDown(keyCode, event);
                 }
-                seekRelative(10000);
+                handleDpadSeekStep(1);
                 return true;
 
             case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
-                seekRelative(10000);
+                handleDpadSeekStep(1);
                 return true;
 
             case KeyEvent.KEYCODE_DPAD_UP:
@@ -3930,7 +4710,13 @@ public class PlayerActivity extends AppCompatActivity {
                     setSuggestionsExpanded(false);
                     if (btnPlayPause != null) btnPlayPause.requestFocus();
                 } else if (isHudRow2ViewFocused()) {
-                    if (seekBarTimeline != null) seekBarTimeline.requestFocus();
+                    if (isSeekBarFocusableNow()) {
+                        seekBarTimeline.requestFocus();
+                    } else if (!isSuggestionsExpanded && btnCenterSetting != null) {
+                        btnCenterSetting.requestFocus();
+                    } else if (btnBackTop != null) {
+                        btnBackTop.requestFocus();
+                    }
                 } else if (seekBarTimeline != null && seekBarTimeline.isFocused()) {
                     if (!isSuggestionsExpanded && btnCenterSetting != null) {
                         btnCenterSetting.requestFocus();
@@ -3955,11 +4741,17 @@ public class PlayerActivity extends AppCompatActivity {
                 if (btnBackTop != null && btnBackTop.isFocused()) {
                     if (!isSuggestionsExpanded && btnPrevVideo != null) {
                         btnPrevVideo.requestFocus();
-                    } else if (seekBarTimeline != null) {
+                    } else if (isSeekBarFocusableNow()) {
                         seekBarTimeline.requestFocus();
+                    } else if (btnPlayPause != null) {
+                        btnPlayPause.requestFocus();
                     }
                 } else if (isHudRow1ViewFocused()) {
-                    if (seekBarTimeline != null) seekBarTimeline.requestFocus();
+                    if (isSeekBarFocusableNow()) {
+                        seekBarTimeline.requestFocus();
+                    } else if (btnPlayPause != null) {
+                        btnPlayPause.requestFocus();
+                    }
                 } else if (seekBarTimeline != null && seekBarTimeline.isFocused()) {
                     if (btnPlayPause != null) btnPlayPause.requestFocus();
                 } else if (isHudRow2ViewFocused()) {
@@ -3992,6 +4784,10 @@ public class PlayerActivity extends AppCompatActivity {
                 return true;
 
             case KeyEvent.KEYCODE_BACK:
+                if (activeDialog != null && activeDialog.isShowing()) {
+                    activeDialog.dismiss();
+                    return true;
+                }
                 if (qualityDialog != null && qualityDialog.isShowing()) {
                     qualityDialog.dismiss();
                     return true;
@@ -4008,7 +4804,9 @@ public class PlayerActivity extends AppCompatActivity {
                     return true;
                 }
                 if (!DeviceUtils.isTv(this) && !DeviceUtils.isPortrait(this)) {
+                    handler.removeCallbacks(releasePortraitLockRunnable);
                     setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
+                    handler.postDelayed(releasePortraitLockRunnable, 1500L);
                     return true;
                 }
                 finish();
@@ -4019,8 +4817,19 @@ public class PlayerActivity extends AppCompatActivity {
 
     @Override
     public void onBackPressed() {
+        if (isAudioOnlyMode) {
+            setAudioOnlyMode(false);
+            return;
+        }
+        if (isUpNextVisible) {
+            cancelUpNextCountdown();
+            showHud();
+            return;
+        }
         if (!DeviceUtils.isTv(this) && !DeviceUtils.isPortrait(this)) {
+            handler.removeCallbacks(releasePortraitLockRunnable);
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
+            handler.postDelayed(releasePortraitLockRunnable, 1500L);
             return;
         }
         super.onBackPressed();
@@ -4031,7 +4840,39 @@ public class PlayerActivity extends AppCompatActivity {
         return Math.round(dp * density);
     }
 
+    private void setImmersiveSystemUi(boolean immersive) {
+        try {
+            View decor = getWindow().getDecorView();
+            if (decor == null) return;
+            if (immersive) {
+                decor.setSystemUiVisibility(
+                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_FULLSCREEN);
+            } else {
+                decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void applyOrientationLayout(boolean isPortrait) {
+        if (isCurrentlyInPipMode()) {
+            if (layoutPortraitDetails != null) layoutPortraitDetails.setVisibility(View.GONE);
+            if (layoutHud != null) layoutHud.setVisibility(View.GONE);
+            if (layoutVideoContainer != null) {
+                ViewGroup.LayoutParams lp = layoutVideoContainer.getLayoutParams();
+                if (lp != null) {
+                    lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+                    layoutVideoContainer.setLayoutParams(lp);
+                }
+            }
+            return;
+        }
+
         if (DeviceUtils.isTv(this)) {
             if (layoutPortraitDetails != null)
                 layoutPortraitDetails.setVisibility(View.GONE);
@@ -4044,12 +4885,14 @@ public class PlayerActivity extends AppCompatActivity {
                     layoutVideoContainer.setLayoutParams(lp);
                 }
             }
+            setImmersiveSystemUi(true);
             updateHudLayoutState();
             return;
         }
 
         if (isPortrait) {
             isSuggestionsExpanded = false;
+            setImmersiveSystemUi(false);
             // Docked 16:9 player at top
             if (layoutVideoContainer != null) {
                 ViewGroup.LayoutParams lp = layoutVideoContainer.getLayoutParams();
@@ -4067,13 +4910,14 @@ public class PlayerActivity extends AppCompatActivity {
             }
             if (btnFullscreenToggle != null) {
                 btnFullscreenToggle.setVisibility(View.VISIBLE);
-                btnFullscreenToggle.setText("[ ]");
+                btnFullscreenToggle.setImageResource(R.drawable.ic_st_fullscreen);
             }
             updateHudLayoutState();
             bindPortraitDetails();
             updatePortraitButtons();
         } else {
-            // Fullscreen 100% video player
+            // Fullscreen 100% video player with immersive bars hidden
+            setImmersiveSystemUi(true);
             if (layoutVideoContainer != null) {
                 ViewGroup.LayoutParams lp = layoutVideoContainer.getLayoutParams();
                 if (lp != null) {
@@ -4086,9 +4930,38 @@ public class PlayerActivity extends AppCompatActivity {
             }
             if (btnFullscreenToggle != null) {
                 btnFullscreenToggle.setVisibility(View.VISIBLE);
-                btnFullscreenToggle.setText("><");
+                btnFullscreenToggle.setImageResource(R.drawable.ic_st_fullscreen_exit);
             }
             updateHudLayoutState();
+        }
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (isPipSupported() && player != null && player.isPlaying() && !isFinishing() && !isChangingConfigurations()) {
+            enterPipIfSupported();
+        }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        if (isInPictureInPictureMode) {
+            cancelUpNextCountdown();
+            if (layoutHud != null) layoutHud.setVisibility(View.GONE);
+            if (layoutPortraitDetails != null) layoutPortraitDetails.setVisibility(View.GONE);
+            if (layoutVideoContainer != null) {
+                ViewGroup.LayoutParams lp = layoutVideoContainer.getLayoutParams();
+                if (lp != null) {
+                    lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+                    layoutVideoContainer.setLayoutParams(lp);
+                }
+            }
+        } else {
+            applyOrientationLayout(newConfig.orientation == Configuration.ORIENTATION_PORTRAIT);
+            showHud();
+            scheduleHideHud();
         }
     }
 
@@ -4202,7 +5075,18 @@ public class PlayerActivity extends AppCompatActivity {
         handler.removeCallbacks(updateProgressRunnable);
         handler.removeCallbacks(updateClockRunnable);
         saveCurrentPlaybackPositionAsync();
-        if (player != null) {
+        // On API < 24 (KitKat/Lollipop/Marshmallow) pause in onPause; on API 24+ pause in onStop so PiP/Split-Screen keeps playing
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N && player != null) {
+            player.pause();
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        cancelUpNextCountdown();
+        saveCurrentPlaybackPositionAsync();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && player != null) {
             player.pause();
         }
     }
@@ -4211,8 +5095,9 @@ public class PlayerActivity extends AppCompatActivity {
     protected void onDestroy() {
         videoLoadGeneration++;
         decoderAttemptGeneration++;
+        SleepTimerManager.getInstance().removeListener(sleepTimerListener);
+        YouTubeApi.getInstance().cancelCallsByTag(YouTubeApi.TAG_RELATED_CALL);
         handler.removeCallbacksAndMessages(null);
-        sleepTimerHandler.removeCallbacksAndMessages(null);
         if (qualityDialog != null && qualityDialog.isShowing()) {
             try {
                 qualityDialog.dismiss();

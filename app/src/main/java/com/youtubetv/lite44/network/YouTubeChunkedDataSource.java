@@ -219,14 +219,16 @@ public class YouTubeChunkedDataSource implements DataSource {
         }
     }
 
-    private static void sleepQuietly(long millis) {
+    private static boolean sleepQuietly(long millis) {
         if (millis <= 0) {
-            return;
+            return !Thread.currentThread().isInterrupted();
         }
         try {
             Thread.sleep(millis);
+            return true;
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
+            return false;
         }
     }
 
@@ -239,13 +241,15 @@ public class YouTubeChunkedDataSource implements DataSource {
                 return bytes;
             } catch (IOException e) {
                 attempts++;
-                if (isNonRetryableHttpException(e) || attempts >= maxRetries) {
+                if (isNonRetryableHttpException(e) || attempts >= maxRetries || Thread.currentThread().isInterrupted()) {
                     Log.e(TAG, "Failed bounded open at pos=" + dataSpec.position + ", len=" + dataSpec.length
                             + " after " + attempts + " attempts: " + e.getMessage());
                     throw e;
                 }
                 closeBaseQuietly();
-                sleepQuietly(120L * attempts); // 120ms, 240ms, 360ms
+                if (!sleepQuietly(120L * attempts)) {
+                    throw e;
+                }
             }
         }
     }
@@ -258,13 +262,15 @@ public class YouTubeChunkedDataSource implements DataSource {
                 break;
             } catch (IOException e) {
                 attempts++;
-                if (isNonRetryableHttpException(e) || attempts >= maxRetries) {
+                if (isNonRetryableHttpException(e) || attempts >= maxRetries || Thread.currentThread().isInterrupted()) {
                     Log.e(TAG, "Failed to open chunk at pos=" + currentPosition + " after " + attempts + " attempts: "
                             + e.getMessage());
                     throw e;
                 }
                 closeBaseQuietly();
-                sleepQuietly(150L * attempts); // 150ms, 300ms, 450ms
+                if (!sleepQuietly(150L * attempts)) {
+                    throw e;
+                }
             }
         }
     }
@@ -371,7 +377,9 @@ public class YouTubeChunkedDataSource implements DataSource {
                                 openEx);
                         attempts++;
                         closeBaseQuietly();
-                        sleepQuietly(100L * attempts);
+                        if (!sleepQuietly(100L * attempts)) {
+                            throw openEx;
+                        }
                         continue;
                     }
                 }
@@ -397,7 +405,9 @@ public class YouTubeChunkedDataSource implements DataSource {
                     Log.w(TAG, "Bounded read interrupted at pos=" + currentPosition + ", reconnecting (attempt "
                             + attempts + ")");
                     closeBaseQuietly();
-                    sleepQuietly(100L * attempts);
+                    if (!sleepQuietly(100L * attempts)) {
+                        throw e;
+                    }
                     needsReopen = true;
                 }
             }
@@ -439,15 +449,17 @@ public class YouTubeChunkedDataSource implements DataSource {
                 break;
             } catch (IOException e) {
                 readAttempts++;
-                if (isNonRetryableHttpException(e) || readAttempts >= 4) {
+                if (isNonRetryableHttpException(e) || readAttempts >= 3 || Thread.currentThread().isInterrupted()) {
                     Log.e(TAG, "Read failed at pos=" + currentPosition + " after " + readAttempts + " attempts", e);
                     throw e;
                 }
                 Log.w(TAG, "Socket read interrupted at pos=" + currentPosition + " (attempt " + readAttempts
                         + "), auto-reconnecting: " + e.getMessage());
                 closeBaseQuietly();
-                sleepQuietly(150L * readAttempts);
-                openNextChunkWithRetry(4);
+                if (!sleepQuietly(150L * readAttempts)) {
+                    throw e;
+                }
+                openNextChunkWithRetry(2);
                 if (chunkRemaining <= 0) {
                     return C.RESULT_END_OF_INPUT;
                 }

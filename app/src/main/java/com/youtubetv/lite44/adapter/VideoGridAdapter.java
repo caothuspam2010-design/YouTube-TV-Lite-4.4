@@ -2,10 +2,12 @@ package com.youtubetv.lite44.adapter;
 
 import android.app.Activity;
 import android.content.Context;
+import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -18,11 +20,15 @@ import com.youtubetv.lite44.R;
 import com.youtubetv.lite44.model.VideoItem;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public class VideoGridAdapter extends RecyclerView.Adapter<VideoGridAdapter.ViewHolder> {
     private final List<VideoItem> videos = new ArrayList<>();
     private final OnVideoClickListener listener;
+    private OnVideoLongClickListener longClickListener;
+    private final Map<String, Integer> watchProgressMap = new HashMap<>();
 
     private int spanCount = 3;
     private int focusLeftId = R.id.navItemHome;
@@ -32,8 +38,23 @@ public class VideoGridAdapter extends RecyclerView.Adapter<VideoGridAdapter.View
         void onVideoClick(VideoItem item);
     }
 
+    public interface OnVideoLongClickListener {
+        void onVideoLongClick(VideoItem item);
+    }
+
     public VideoGridAdapter(OnVideoClickListener listener) {
         this.listener = listener;
+    }
+
+    public void setOnVideoLongClickListener(OnVideoLongClickListener longClickListener) {
+        this.longClickListener = longClickListener;
+    }
+
+    public void setWatchProgressMap(Map<String, Integer> map) {
+        watchProgressMap.clear();
+        if (map != null) {
+            watchProgressMap.putAll(map);
+        }
     }
 
     private static boolean isValidContextForGlide(Context ctx) {
@@ -134,7 +155,23 @@ public class VideoGridAdapter extends RecyclerView.Adapter<VideoGridAdapter.View
         }
 
         if (holder.tvCardMenu != null) {
-            holder.tvCardMenu.setVisibility(View.GONE);
+            if (longClickListener != null) {
+                holder.tvCardMenu.setVisibility(View.VISIBLE);
+                holder.tvCardMenu.setOnClickListener(v -> longClickListener.onVideoLongClick(item));
+            } else {
+                holder.tvCardMenu.setVisibility(View.GONE);
+                holder.tvCardMenu.setOnClickListener(null);
+            }
+        }
+
+        if (holder.pbWatchProgressPhone != null) {
+            Integer pct = watchProgressMap.get(item.getVideoId());
+            if (pct != null && pct > 0) {
+                holder.pbWatchProgressPhone.setVisibility(View.VISIBLE);
+                holder.pbWatchProgressPhone.setProgress(Math.min(100, pct));
+            } else {
+                holder.pbWatchProgressPhone.setVisibility(View.GONE);
+            }
         }
 
         // Load thumbnail with Glide (Ultra-Lite: 320x180 RGB_565 downsampled directly on decode)
@@ -193,6 +230,24 @@ public class VideoGridAdapter extends RecyclerView.Adapter<VideoGridAdapter.View
             }
         });
 
+        holder.itemView.setOnLongClickListener(v -> {
+            if (longClickListener != null) {
+                longClickListener.onVideoLongClick(item);
+                return true;
+            }
+            return false;
+        });
+
+        holder.itemView.setOnKeyListener((v, keyCode, event) -> {
+            if (event.getAction() == KeyEvent.ACTION_DOWN
+                    && keyCode == KeyEvent.KEYCODE_MENU
+                    && longClickListener != null) {
+                longClickListener.onVideoLongClick(item);
+                return true;
+            }
+            return false;
+        });
+
         // TV Remote Focus scale and elevation animation
         holder.itemView.setOnFocusChangeListener((v, hasFocus) -> {
             if (hasFocus) {
@@ -236,6 +291,7 @@ public class VideoGridAdapter extends RecyclerView.Adapter<VideoGridAdapter.View
         final TextView tvChannel;
         final TextView tvDuration;
         final TextView tvCardMenu;
+        final ProgressBar pbWatchProgressPhone;
 
         ViewHolder(@NonNull View itemView) {
             super(itemView);
@@ -246,6 +302,7 @@ public class VideoGridAdapter extends RecyclerView.Adapter<VideoGridAdapter.View
             tvChannel = itemView.findViewById(R.id.tvChannel);
             tvDuration = itemView.findViewById(R.id.tvDuration);
             tvCardMenu = itemView.findViewById(R.id.tvCardMenu);
+            pbWatchProgressPhone = itemView.findViewById(R.id.pbWatchProgressPhone);
         }
     }
 }

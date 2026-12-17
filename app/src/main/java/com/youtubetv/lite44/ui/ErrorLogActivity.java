@@ -71,6 +71,7 @@ public class ErrorLogActivity extends AppCompatActivity {
         btnFilterPlayback.setOnClickListener(v -> setFilter(AppErrorLogger.CATEGORY_PLAYBACK));
 
         setupChipFocusContrast(btnBackLogs, false);
+        setupChipFocusContrast(btnClearLogs, false);
         setupChipFocusContrast(btnFilterAll, true);
         setupChipFocusContrast(btnFilterCrash, false);
         setupChipFocusContrast(btnFilterQuality, false);
@@ -158,6 +159,8 @@ public class ErrorLogActivity extends AppCompatActivity {
                 TypedValue.COMPLEX_UNIT_DIP, 16, getResources().getDisplayMetrics());
         ScrollView scrollView = new ScrollView(this);
         scrollView.setBackgroundColor(Color.parseColor("#14141E"));
+        scrollView.setFocusable(true);
+        scrollView.setFocusableInTouchMode(true);
         TextView tv = new TextView(this);
         tv.setPadding(pad, pad, pad, pad);
         tv.setTextColor(Color.parseColor("#F5F5FF"));

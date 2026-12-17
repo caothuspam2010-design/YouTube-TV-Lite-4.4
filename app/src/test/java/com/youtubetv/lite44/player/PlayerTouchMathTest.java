@@ -1,6 +1,9 @@
 package com.youtubetv.lite44.player;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import com.youtubetv.lite44.player.PlayerTouchMath.TapZone;
 import org.junit.Test;
@@ -68,6 +71,58 @@ public class PlayerTouchMathTest {
         assertEquals("-10s", PlayerTouchMath.formatSignedDelta(-10_000L));
         assertEquals("+01:25", PlayerTouchMath.formatSignedDelta(85_000L));
         assertEquals("-1:01:05", PlayerTouchMath.formatSignedDelta(-3_665_000L));
+    }
+
+    @Test
+    public void progressiveDpadSeek_scales10sTo30sTo60sForwardAndBackward() {
+        assertEquals(10_000L, PlayerTouchMath.calculateProgressiveSeekDeltaMs(1, 1));
+        assertEquals(10_000L, PlayerTouchMath.calculateProgressiveSeekDeltaMs(3, 1));
+        assertEquals(30_000L, PlayerTouchMath.calculateProgressiveSeekDeltaMs(4, 1));
+        assertEquals(30_000L, PlayerTouchMath.calculateProgressiveSeekDeltaMs(7, 1));
+        assertEquals(60_000L, PlayerTouchMath.calculateProgressiveSeekDeltaMs(8, 1));
+        assertEquals(60_000L, PlayerTouchMath.calculateProgressiveSeekDeltaMs(15, 1));
+
+        assertEquals(-10_000L, PlayerTouchMath.calculateProgressiveSeekDeltaMs(2, -1));
+        assertEquals(-30_000L, PlayerTouchMath.calculateProgressiveSeekDeltaMs(5, -1));
+        assertEquals(-60_000L, PlayerTouchMath.calculateProgressiveSeekDeltaMs(9, -1));
+    }
+
+    @Test
+    public void extractYouTubeVideoId_handlesAllStandardFormatsAndRejectsInvalid() {
+        assertEquals("dQw4w9WgXcQ", PlayerTouchMath.extractYouTubeVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+        assertEquals("y65xgjIZIOc", PlayerTouchMath.extractYouTubeVideoId("https://m.youtube.com/watch?feature=share&v=y65xgjIZIOc&t=42s"));
+        assertEquals("dQw4w9WgXcQ", PlayerTouchMath.extractYouTubeVideoId("https://youtu.be/dQw4w9WgXcQ?si=abcdef"));
+        assertEquals("AbCdEf_12-3", PlayerTouchMath.extractYouTubeVideoId("https://www.youtube.com/shorts/AbCdEf_12-3?feature=share"));
+        assertEquals("AbCdEf_12-3", PlayerTouchMath.extractYouTubeVideoId("https://youtube.com/live/AbCdEf_12-3"));
+        assertEquals("AbCdEf_12-3", PlayerTouchMath.extractYouTubeVideoId("https://www.youtube.com/embed/AbCdEf_12-3"));
+        assertEquals("dQw4w9WgXcQ", PlayerTouchMath.extractYouTubeVideoId("dQw4w9WgXcQ"));
+
+        assertNull(PlayerTouchMath.extractYouTubeVideoId(null));
+        assertNull(PlayerTouchMath.extractYouTubeVideoId(""));
+        assertNull(PlayerTouchMath.extractYouTubeVideoId("https://example.com/watch?v=dQw4w9WgXcQ"));
+        assertNull(PlayerTouchMath.extractYouTubeVideoId("https://www.youtube.com/watch?v=short"));
+        assertFalse(PlayerTouchMath.isValidYouTubeVideoId("invalid!id!"));
+        assertTrue(PlayerTouchMath.isValidYouTubeVideoId("aB12_cD-345"));
+    }
+
+    @Test
+    public void buildAutoTranslatedCaptionUrl_appendsAndReplacesTlangCleanly() {
+        assertEquals("https://www.youtube.com/api/timedtext?v=abc&fmt=vtt&tlang=vi",
+                PlayerTouchMath.buildAutoTranslatedCaptionUrl("https://www.youtube.com/api/timedtext?v=abc&fmt=vtt", "vi"));
+        assertEquals("https://www.youtube.com/api/timedtext?v=abc&tlang=vi&fmt=vtt",
+                PlayerTouchMath.buildAutoTranslatedCaptionUrl("https://www.youtube.com/api/timedtext?v=abc&tlang=en&fmt=vtt", "vi"));
+        assertEquals("https://www.youtube.com/api/timedtext?tlang=vi",
+                PlayerTouchMath.buildAutoTranslatedCaptionUrl("https://www.youtube.com/api/timedtext", "vi"));
+        assertEquals("", PlayerTouchMath.buildAutoTranslatedCaptionUrl("", "vi"));
+    }
+
+    @Test
+    public void pickAutoQualityIndex_prefers1080pOnModernPhoneAnd720pInUltraLite() {
+        int[] heights = new int[]{360, 480, 720, 1080};
+        assertEquals(3, PlayerTouchMath.pickAutoQualityIndex(false, heights));
+        assertEquals(2, PlayerTouchMath.pickAutoQualityIndex(true, heights));
+        assertEquals(1, PlayerTouchMath.pickAutoQualityIndex(false, new int[]{360, 480}));
+        assertEquals(-1, PlayerTouchMath.pickAutoQualityIndex(false, new int[0]));
     }
 }
 

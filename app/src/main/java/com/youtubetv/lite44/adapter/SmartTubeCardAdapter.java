@@ -27,6 +27,7 @@ import java.util.Map;
 public class SmartTubeCardAdapter extends RecyclerView.Adapter<SmartTubeCardAdapter.ViewHolder> {
     private final List<VideoItem> videos = new ArrayList<>();
     private final OnVideoClickListener listener;
+    private OnVideoLongClickListener longClickListener;
     private OnLeftBoundaryDpadListener leftBoundaryListener;
     private final Map<String, Integer> watchProgressMap = new HashMap<>();
     private String highlightedVideoId = null;
@@ -35,12 +36,20 @@ public class SmartTubeCardAdapter extends RecyclerView.Adapter<SmartTubeCardAdap
         void onVideoClick(VideoItem item);
     }
 
+    public interface OnVideoLongClickListener {
+        void onVideoLongClick(VideoItem item);
+    }
+
     public interface OnLeftBoundaryDpadListener {
         boolean onLeftFromFirstCard();
     }
 
     public SmartTubeCardAdapter(OnVideoClickListener listener) {
         this.listener = listener;
+    }
+
+    public void setOnVideoLongClickListener(OnVideoLongClickListener longClickListener) {
+        this.longClickListener = longClickListener;
     }
 
     public void setOnLeftBoundaryDpadListener(OnLeftBoundaryDpadListener leftBoundaryListener) {
@@ -215,6 +224,14 @@ public class SmartTubeCardAdapter extends RecyclerView.Adapter<SmartTubeCardAdap
             }
         });
 
+        holder.itemView.setOnLongClickListener(v -> {
+            if (longClickListener != null) {
+                longClickListener.onVideoLongClick(item);
+                return true;
+            }
+            return false;
+        });
+
         holder.itemView.setOnFocusChangeListener((v, hasFocus) -> {
             applyCardVisualState(holder, hasFocus || (highlightedVideoId != null && highlightedVideoId.equals(item.getVideoId())));
             if (hasFocus) {
@@ -225,11 +242,16 @@ public class SmartTubeCardAdapter extends RecyclerView.Adapter<SmartTubeCardAdap
         });
 
         holder.itemView.setOnKeyListener((v, keyCode, event) -> {
-            if (event.getAction() == KeyEvent.ACTION_DOWN
-                    && keyCode == KeyEvent.KEYCODE_DPAD_LEFT
-                    && holder.getAdapterPosition() == 0
-                    && leftBoundaryListener != null) {
-                return leftBoundaryListener.onLeftFromFirstCard();
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (keyCode == KeyEvent.KEYCODE_MENU && longClickListener != null) {
+                    longClickListener.onVideoLongClick(item);
+                    return true;
+                }
+                if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                        && holder.getAdapterPosition() == 0
+                        && leftBoundaryListener != null) {
+                    return leftBoundaryListener.onLeftFromFirstCard();
+                }
             }
             return false;
         });

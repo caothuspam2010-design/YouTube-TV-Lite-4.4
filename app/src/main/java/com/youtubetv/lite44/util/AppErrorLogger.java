@@ -19,6 +19,8 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Thread-safe persistent ring-buffer logger for app crashes, resolution mismatches/fallbacks,
@@ -39,7 +41,10 @@ public class AppErrorLogger {
 
     private final File logFile;
     private final int maxEntries;
+    private final boolean asyncPersist;
     private final List<ErrorEntry> entries = new ArrayList<>();
+    private final ExecutorService persistExecutor;
+    private final Object fileWriteLock = new Object();
     private boolean loaded = false;
 
     public static final class ErrorEntry {
@@ -120,19 +125,31 @@ public class AppErrorLogger {
     }
 
     public AppErrorLogger(File logFile, int maxEntries) {
+        this(logFile, maxEntries, false);
+    }
+
+    public AppErrorLogger(File logFile, int maxEntries, boolean asyncPersist) {
         this.logFile = logFile;
         this.maxEntries = Math.max(1, maxEntries);
+        this.asyncPersist = asyncPersist;
+        this.persistExecutor = asyncPersist
+                ? Executors.newSingleThreadExecutor(r -> {
+                    Thread t = new Thread(r, "yt-errlog-io");
+                    t.setDaemon(true);
+                    return t;
+                })
+                : null;
     }
 
     public static synchronized AppErrorLogger getInstance(Context context) {
         if (instance == null) {
             if (context == null) {
-                return new AppErrorLogger(null, DEFAULT_MAX_ENTRIES);
+                return new AppErrorLogger(null, DEFAULT_MAX_ENTRIES, false);
             }
             Context appCtx = context.getApplicationContext();
             File filesDir = appCtx.getFilesDir();
             File storeFile = new File(filesDir, LOG_FILE_NAME);
-            instance = new AppErrorLogger(storeFile, DEFAULT_MAX_ENTRIES);
+            instance = new AppErrorLogger(storeFile, DEFAULT_MAX_ENTRIES, true);
             instance.importLegacyCrashIfNeeded(new File(filesDir, LEGACY_CRASH_FILE_NAME));
         }
         return instance;
@@ -166,7 +183,7 @@ public class AppErrorLogger {
                 CATEGORY_CRASH,
                 excTitle,
                 summary,
-                truncate(detail.toString(), MAX_DETAIL_CHARS)));
+                truncate(detail.toString(), MAX_DETAIL_CHARS)), true);
     }
 
     public synchronized void recordQualityIssue(
@@ -217,7 +234,7 @@ public class AppErrorLogger {
                 CATEGORY_QUALITY,
                 title,
                 summary.toString(),
-                truncate(detail.toString(), MAX_DETAIL_CHARS)));
+                truncate(detail.toString(), MAX_DETAIL_CHARS)), false);
     }
 
     public synchronized void recordPlaybackError(
@@ -246,7 +263,7 @@ public class AppErrorLogger {
                 CATEGORY_PLAYBACK,
                 title,
                 summary,
-                truncate(detail.toString(), MAX_DETAIL_CHARS)));
+                truncate(detail.toString(), MAX_DETAIL_CHARS)), false);
     }
 
     public synchronized List<ErrorEntry> getEntries() {
@@ -290,7 +307,7 @@ public class AppErrorLogger {
     public synchronized void clear() {
         entries.clear();
         loaded = true;
-        persistLocked();
+        persistLocked(false);
         if (logFile != null && logFile.getParentFile() != null) {
             File legacy = new File(logFile.getParentFile(), LEGACY_CRASH_FILE_NAME);
             if (legacy.exists()) {
@@ -330,7 +347,7 @@ public class AppErrorLogger {
         }
     }
 
-    private void addEntryLocked(ErrorEntry entry) {
+    private void addEntryLocked(ErrorEntry entry, boolean forceSync) {
         ensureLoadedLocked();
         if (!entries.isEmpty()) {
             ErrorEntry head = entries.get(0);
@@ -345,7 +362,7 @@ public class AppErrorLogger {
         while (entries.size() > maxEntries) {
             entries.remove(entries.size() - 1);
         }
-        persistLocked();
+        persistLocked(forceSync);
     }
 
     private void ensureLoadedLocked() {
@@ -403,7 +420,7 @@ public class AppErrorLogger {
                             "Văng ứng dụng (Bản ghi gần nhất)",
                             truncate(firstLine, 140),
                             truncate(raw, MAX_DETAIL_CHARS)));
-                    persistLocked();
+                    persistLocked(false);
                 }
                 legacyCrashFile.delete();
             } catch (Throwable ignored) {
@@ -411,35 +428,48 @@ public class AppErrorLogger {
         }
     }
 
-    private void persistLocked() {
+    private void persistLocked(boolean forceSync) {
         if (logFile == null) {
             return;
         }
-        File parent = logFile.getParentFile();
-        if (parent != null && !parent.exists()) {
-            parent.mkdirs();
-        }
-        JsonArray arr = new JsonArray();
-        for (ErrorEntry entry : entries) {
-            arr.add(entry.toJson());
-        }
-        File tmpFile = new File(logFile.getAbsolutePath() + ".tmp");
-        try (FileOutputStream fos = new FileOutputStream(tmpFile)) {
-            byte[] data = arr.toString().getBytes("UTF-8");
-            fos.write(data);
-            fos.getFD().sync();
-        } catch (Throwable ignored) {
-            if (tmpFile.exists()) {
-                tmpFile.delete();
-            }
+        final List<ErrorEntry> snapshot = new ArrayList<>(entries);
+        if (!forceSync && asyncPersist && persistExecutor != null && !persistExecutor.isShutdown()) {
+            persistExecutor.execute(() -> writeSnapshotToDisk(snapshot, false));
             return;
         }
-        if (!tmpFile.renameTo(logFile)) {
-            if (logFile.exists()) {
-                logFile.delete();
+        writeSnapshotToDisk(snapshot, forceSync);
+    }
+
+    private void writeSnapshotToDisk(List<ErrorEntry> snapshot, boolean syncFd) {
+        synchronized (fileWriteLock) {
+            File parent = logFile.getParentFile();
+            if (parent != null && !parent.exists()) {
+                parent.mkdirs();
             }
-            if (!tmpFile.renameTo(logFile) && tmpFile.exists()) {
-                tmpFile.delete();
+            JsonArray arr = new JsonArray();
+            for (ErrorEntry entry : snapshot) {
+                arr.add(entry.toJson());
+            }
+            File tmpFile = new File(logFile.getAbsolutePath() + ".tmp");
+            try (FileOutputStream fos = new FileOutputStream(tmpFile)) {
+                byte[] data = arr.toString().getBytes("UTF-8");
+                fos.write(data);
+                if (syncFd) {
+                    fos.getFD().sync();
+                }
+            } catch (Throwable ignored) {
+                if (tmpFile.exists()) {
+                    tmpFile.delete();
+                }
+                return;
+            }
+            if (!tmpFile.renameTo(logFile)) {
+                if (logFile.exists()) {
+                    logFile.delete();
+                }
+                if (!tmpFile.renameTo(logFile) && tmpFile.exists()) {
+                    tmpFile.delete();
+                }
             }
         }
     }

@@ -194,6 +194,46 @@
                 android:textColor="#8E93A0"
                 android:textSize="12sp" />
 
+            <!-- Kids Lock Indicator Pill (Visible when Parental PIN Lock is active) -->
+            <TextView
+                android:id="@+id/tvKidsLockBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="10dp"
+                android:background="@drawable/bg_st_red_circle"
+                android:clickable="true"
+                android:focusable="true"
+                android:nextFocusDown="@id/rvShelves"
+                android:paddingStart="10dp"
+                android:paddingTop="5dp"
+                android:paddingEnd="10dp"
+                android:paddingBottom="5dp"
+                android:text="🔒 TRẺ EM"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
+            <!-- Active Sleep Timer Pill -->
+            <TextView
+                android:id="@+id/tvSleepTimerHeaderBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="10dp"
+                android:background="@drawable/bg_st_sidebar_item"
+                android:clickable="true"
+                android:focusable="true"
+                android:nextFocusDown="@id/rvShelves"
+                android:paddingStart="10dp"
+                android:paddingTop="5dp"
+                android:paddingEnd="10dp"
+                android:paddingBottom="5dp"
+                android:text="⏰ 15p"
+                android:textColor="#00E5FF"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
             <!-- Clear History Button (Visible only on History section) -->
             <TextView
                 android:id="@+id/btnClearHistory"
@@ -203,6 +243,7 @@
                 android:background="@drawable/bg_st_sidebar_item"
                 android:clickable="true"
                 android:focusable="true"
+                android:nextFocusDown="@id/rvShelves"
                 android:paddingStart="12dp"
                 android:paddingTop="6dp"
                 android:paddingEnd="12dp"
@@ -222,6 +263,7 @@
                 android:background="@drawable/bg_st_sidebar_item"
                 android:clickable="true"
                 android:focusable="true"
+                android:nextFocusDown="@id/rvShelves"
                 android:paddingStart="10dp"
                 android:paddingTop="5dp"
                 android:paddingEnd="10dp"
@@ -868,7 +910,7 @@
                     android:id="@+id/navItemFavorites"
                     android:layout_width="match_parent"
                     android:layout_height="40dp"
-                    android:layout_marginBottom="6dp"
+                    android:layout_marginBottom="2dp"
                     android:background="@drawable/bg_st_sidebar_item"
                     android:clickable="true"
                     android:focusable="true"
@@ -887,6 +929,33 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="14dp"
                         android:text="Yêu thích"
+                        android:textColor="#E2E5EC"
+                        android:textSize="14sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/navItemWatchLater"
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:layout_marginBottom="6dp"
+                    android:background="@drawable/bg_st_sidebar_item"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp">
+
+                    <ImageView
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        app:srcCompat="@drawable/ic_st_playlist_add" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="14dp"
+                        android:text="Xem sau"
                         android:textColor="#E2E5EC"
                         android:textSize="14sp" />
                 </LinearLayout>

@@ -9,16 +9,21 @@ android {
         applicationId "com.youtubetv.lite44"
         minSdk 19
         targetSdk 32
-        versionCode 63
-        versionName "2.1.12"
+        versionCode 64
+        versionName "2.2.0"
 
         multiDexEnabled true
         vectorDrawables.useSupportLibrary = true
+        resConfigs "vi", "en"
+        ndk {
+            abiFilters 'armeabi-v7a', 'arm64-v8a'
+        }
     }
 
     buildTypes {
         release {
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
             signingConfig signingConfigs.debug
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
@@ -68,10 +73,7 @@ android {
 
 dependencies {
     implementation 'androidx.appcompat:appcompat:1.4.2'
-    implementation 'com.google.android.material:material:1.5.0'
-    implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
     implementation 'androidx.recyclerview:recyclerview:1.2.1'
-    implementation 'androidx.cardview:cardview:1.0.0'
     implementation 'androidx.multidex:multidex:2.0.1'
 
     // Networking with KitKat TLS 1.2 support

@@ -1,7 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="oval">
-    <solid android:color="@color/youtube_red" />
-    <stroke android:width="2dp" android:color="@color/text_white" />
-    <size android:width="14dp" android:height="14dp" />
-</shape>
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <shape android:shape="oval">
+            <solid android:color="#FFFFFF" />
+            <stroke android:width="3dp" android:color="@color/tv_focus_cyan" />
+            <size android:width="22dp" android:height="22dp" />
+        </shape>
+    </item>
+    <item android:state_pressed="true">
+        <shape android:shape="oval">
+            <solid android:color="#FFFFFF" />
+            <stroke android:width="3dp" android:color="@color/youtube_red" />
+            <size android:width="20dp" android:height="20dp" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="@color/youtube_red" />
+            <stroke android:width="2dp" android:color="@color/text_white" />
+            <size android:width="14dp" android:height="14dp" />
+        </shape>
+    </item>
+</selector>

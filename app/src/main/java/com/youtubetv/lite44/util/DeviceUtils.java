@@ -78,6 +78,28 @@ public class DeviceUtils {
     }
 
     /**
+     * Returns true when SmartTube TV sidebar + shelf UI should be used:
+     * true on Android TV / TV boxes, legacy KitKat boxes in landscape, or tablets (&gt;= 600dp smallestWidth)
+     * in landscape. Modern phones stay in touch UI in both portrait and landscape.
+     */
+    public static boolean isTvUiMode(Context context) {
+        if (context == null) {
+            return true;
+        }
+        if (isTv(context)) {
+            return true;
+        }
+        if (isPortrait(context)) {
+            return false;
+        }
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.KITKAT_WATCH) {
+            return true;
+        }
+        int smallestWidthDp = context.getResources().getConfiguration().smallestScreenWidthDp;
+        return smallestWidthDp >= 600;
+    }
+
+    /**
      * Calculates optimal grid column count for video feeds:
      * - TV: 3 columns
      * - Phone Portrait: 1 column (large feed cards)

@@ -138,5 +138,24 @@ public class AppErrorLoggerTest {
         Assert.assertFalse("Summary must be single-line concise", entry.summary.contains("\n"));
         Assert.assertTrue("Full trace must remain intact in detail", entry.detail.contains("Playback READY: 720p [VISIONOS]"));
     }
+
+    @Test
+    public void testAsyncPersistMode_persistsNonCrashEntriesWithoutBlocking() throws Exception {
+        File store = new File(tempFolder.getRoot(), "async_logs.json");
+        AppErrorLogger logger = new AppErrorLogger(store, 5, true);
+        logger.recordPlaybackError("Async Err", "Test", "vid1", "720p", "timeout", null);
+        Assert.assertEquals(1, logger.getEntryCount());
+
+        // Wait up to 2 seconds for daemon persistExecutor to flush snapshot
+        long deadline = System.currentTimeMillis() + 2000L;
+        while ((!store.exists() || store.length() == 0L) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(25L);
+        }
+        Assert.assertTrue("Async log file should be persisted", store.exists() && store.length() > 0L);
+
+        AppErrorLogger reloaded = new AppErrorLogger(store, 5);
+        Assert.assertEquals(1, reloaded.getEntryCount());
+        Assert.assertEquals("Async Err", reloaded.getEntries().get(0).title);
+    }
 }
 

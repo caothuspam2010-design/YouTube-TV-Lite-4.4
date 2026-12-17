@@ -1,5 +1,7 @@
 package com.youtubetv.lite44.adapter;
 
+import android.os.Parcelable;
+import android.util.SparseArray;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -23,9 +25,11 @@ public class TvShelfAdapter extends RecyclerView.Adapter<TvShelfAdapter.ViewHold
 
     private final List<TvShelfItem> shelves = new ArrayList<>();
     private final SmartTubeCardAdapter.OnVideoClickListener videoClickListener;
+    private SmartTubeCardAdapter.OnVideoLongClickListener videoLongClickListener;
     private final SmartTubeCardAdapter.OnLeftBoundaryDpadListener leftBoundaryListener;
     private final RecyclerView.RecycledViewPool sharedCardPool;
     private final Map<String, Integer> watchProgressMap = new HashMap<>();
+    private final SparseArray<Parcelable> shelfScrollStates = new SparseArray<>();
 
     public TvShelfAdapter(
             SmartTubeCardAdapter.OnVideoClickListener videoClickListener,
@@ -34,6 +38,10 @@ public class TvShelfAdapter extends RecyclerView.Adapter<TvShelfAdapter.ViewHold
         this.leftBoundaryListener = leftBoundaryListener;
         this.sharedCardPool = new RecyclerView.RecycledViewPool();
         this.sharedCardPool.setMaxRecycledViews(0, 14);
+    }
+
+    public void setOnVideoLongClickListener(SmartTubeCardAdapter.OnVideoLongClickListener listener) {
+        this.videoLongClickListener = listener;
     }
 
     public void setWatchProgressMap(Map<String, Integer> map) {
@@ -58,6 +66,7 @@ public class TvShelfAdapter extends RecyclerView.Adapter<TvShelfAdapter.ViewHold
 
     public void setShelves(List<TvShelfItem> newShelves) {
         shelves.clear();
+        shelfScrollStates.clear();
         if (newShelves != null) {
             shelves.addAll(newShelves);
         }
@@ -103,9 +112,21 @@ public class TvShelfAdapter extends RecyclerView.Adapter<TvShelfAdapter.ViewHold
     @Override
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
         TvShelfItem shelf = shelves.get(position);
+        holder.boundPosition = position;
         holder.tvShelfTitle.setText(shelf.title);
+        holder.cardAdapter.setOnVideoLongClickListener(videoLongClickListener);
         holder.cardAdapter.setWatchProgressMap(watchProgressMap);
         holder.cardAdapter.setVideos(shelf.videos);
+
+        RecyclerView.LayoutManager lm = holder.rvShelfVideos.getLayoutManager();
+        if (lm != null) {
+            Parcelable saved = shelfScrollStates.get(position);
+            if (saved != null) {
+                lm.onRestoreInstanceState(saved);
+            } else {
+                lm.scrollToPosition(0);
+            }
+        }
 
         if (shelf.loading && shelf.videos.isEmpty()) {
             holder.tvShelfStatus.setText("Đang tải...");
@@ -119,11 +140,20 @@ public class TvShelfAdapter extends RecyclerView.Adapter<TvShelfAdapter.ViewHold
     }
 
     @Override
+    public void onViewRecycled(@NonNull ViewHolder holder) {
+        if (holder.boundPosition >= 0 && holder.rvShelfVideos.getLayoutManager() != null) {
+            shelfScrollStates.put(holder.boundPosition, holder.rvShelfVideos.getLayoutManager().onSaveInstanceState());
+        }
+        super.onViewRecycled(holder);
+    }
+
+    @Override
     public int getItemCount() {
         return shelves.size();
     }
 
     static class ViewHolder extends RecyclerView.ViewHolder {
+        int boundPosition = RecyclerView.NO_POSITION;
         final TextView tvShelfTitle;
         final TextView tvShelfStatus;
         final RecyclerView rvShelfVideos;

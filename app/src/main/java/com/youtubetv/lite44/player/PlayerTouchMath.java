@@ -125,5 +125,156 @@ public final class PlayerTouchMath {
         }
         return String.format(java.util.Locale.US, "%s%02d:%02d", sign, minutes, seconds);
     }
+
+    /**
+     * Progressive D-Pad seek step:
+     * - Presses 1..3: 10s
+     * - Presses 4..7: 30s
+     * - Presses 8+:   60s
+     * @param consecutivePresses 1-based press count in the current burst
+     * @param direction >= 0 for forward (+), < 0 for rewind (-)
+     */
+    public static long calculateProgressiveSeekDeltaMs(int consecutivePresses, int direction) {
+        int safeCount = Math.max(1, consecutivePresses);
+        long magnitudeMs;
+        if (safeCount <= 3) {
+            magnitudeMs = 10_000L;
+        } else if (safeCount <= 7) {
+            magnitudeMs = 30_000L;
+        } else {
+            magnitudeMs = 60_000L;
+        }
+        return direction >= 0 ? magnitudeMs : -magnitudeMs;
+    }
+
+    /**
+     * Extracts an 11-character YouTube video ID from standard watch, youtu.be,
+     * shorts, live, embed, or mobile links. Returns null if invalid/unrecognized.
+     */
+    public static String extractYouTubeVideoId(String url) {
+        if (url == null) {
+            return null;
+        }
+        String trimmed = url.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        if (isValidYouTubeVideoId(trimmed)) {
+            return trimmed;
+        }
+        try {
+            java.net.URI uri = java.net.URI.create(trimmed);
+            String host = uri.getHost();
+            if (host == null) {
+                return null;
+            }
+            String lowerHost = host.toLowerCase(java.util.Locale.US);
+            boolean isShortHost = "youtu.be".equals(lowerHost) || lowerHost.endsWith(".youtu.be");
+            boolean isYtHost = "youtube.com".equals(lowerHost)
+                    || lowerHost.endsWith(".youtube.com")
+                    || "youtube-nocookie.com".equals(lowerHost)
+                    || lowerHost.endsWith(".youtube-nocookie.com");
+            if (!isShortHost && !isYtHost) {
+                return null;
+            }
+            if (isShortHost) {
+                String path = uri.getPath();
+                if (path != null) {
+                    String[] parts = path.split("/");
+                    for (String part : parts) {
+                        if (isValidYouTubeVideoId(part)) {
+                            return part;
+                        }
+                    }
+                }
+            }
+            String query = uri.getRawQuery();
+            if (query != null && !query.isEmpty()) {
+                String[] pairs = query.split("&");
+                for (String pair : pairs) {
+                    int eq = pair.indexOf('=');
+                    if (eq > 0 && "v".equals(pair.substring(0, eq))) {
+                        String val = pair.substring(eq + 1);
+                        if (isValidYouTubeVideoId(val)) {
+                            return val;
+                        }
+                    }
+                }
+            }
+            String path = uri.getPath();
+            if (path != null && !path.isEmpty()) {
+                String[] segments = path.split("/");
+                for (int i = 0; i < segments.length - 1; i++) {
+                    String seg = segments[i];
+                    if ("shorts".equals(seg) || "live".equals(seg) || "embed".equals(seg) || "v".equals(seg)) {
+                        String candidate = segments[i + 1];
+                        if (isValidYouTubeVideoId(candidate)) {
+                            return candidate;
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    public static boolean isValidYouTubeVideoId(String candidate) {
+        if (candidate == null || candidate.length() != 11) {
+            return false;
+        }
+        for (int i = 0; i < 11; i++) {
+            char c = candidate.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z')
+                    || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9')
+                    || c == '_' || c == '-';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Appends or replaces the YouTube timedtext tlang query parameter for auto-translation.
+     */
+    public static String buildAutoTranslatedCaptionUrl(String baseUrl, String targetLang) {
+        if (baseUrl == null || baseUrl.trim().isEmpty()) {
+            return "";
+        }
+        String trimmed = baseUrl.trim();
+        if (targetLang == null || targetLang.trim().isEmpty()) {
+            return trimmed;
+        }
+        String cleanLang = targetLang.trim();
+        if (trimmed.matches(".*[?&]tlang=[^&]*.*")) {
+            return trimmed.replaceAll("([?&]tlang=)[^&]*", "$1" + cleanLang);
+        }
+        return trimmed + (trimmed.contains("?") ? "&" : "?") + "tlang=" + cleanLang;
+    }
+
+    /**
+     * Picks the best AUTO quality tier based on Ultra-Lite mode:
+     * - Modern phones (!isUltraLiteMode): prefers 1080p -> 720p -> 480p -> 360p.
+     * - KitKat / TV Ultra-Lite (isUltraLiteMode): prefers 720p -> 480p -> 360p.
+     * Returns the index into availableHeights, or -1 if none match.
+     */
+    public static int pickAutoQualityIndex(boolean isUltraLiteMode, int[] availableHeights) {
+        if (availableHeights == null || availableHeights.length == 0) {
+            return -1;
+        }
+        int[] order = isUltraLiteMode
+                ? new int[]{720, 480, 360}
+                : new int[]{1080, 720, 480, 360};
+        for (int target : order) {
+            for (int i = 0; i < availableHeights.length; i++) {
+                if (availableHeights[i] == target) {
+                    return i;
+                }
+            }
+        }
+        return 0;
+    }
 }
 

@@ -4,12 +4,14 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -24,6 +26,7 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.bumptech.glide.Glide;
+import com.google.gson.Gson;
 import com.youtubetv.lite44.BuildConfig;
 import com.youtubetv.lite44.R;
 import com.youtubetv.lite44.adapter.CategoryAdapter;
@@ -38,7 +41,9 @@ import com.youtubetv.lite44.network.YouTubeApi;
 import com.youtubetv.lite44.update.AppUpdatePrefs;
 import com.youtubetv.lite44.update.AppUpdater;
 import com.youtubetv.lite44.util.DeviceUtils;
+import com.youtubetv.lite44.util.KidsLockManager;
 import com.youtubetv.lite44.util.RecommendationEngine;
+import com.youtubetv.lite44.util.SleepTimerManager;
 
 import java.io.File;
 import java.text.SimpleDateFormat;
@@ -50,6 +55,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public class MainActivity extends AppCompatActivity implements
@@ -78,8 +85,17 @@ public class MainActivity extends AppCompatActivity implements
     private static final int SECTION_SHORTS = 8;
     private static final int SECTION_SPORTS = 9;
     private static final int SECTION_LIVE = 10;
+    private static final int SECTION_WATCH_LATER = 11;
+
+    private static final Gson SHARED_GSON = new Gson();
+    private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "yt-main-io");
+        t.setDaemon(true);
+        return t;
+    });
 
     private int currentSection = SECTION_HOME;
+    private Boolean lastAppliedTvUiMode = null;
 
     // Sidebar Overlay Views
     private LinearLayout layoutSidebar;
@@ -96,6 +112,7 @@ public class MainActivity extends AppCompatActivity implements
     private View navItemTrending;
     private View navItemHistory;
     private View navItemFavorites;
+    private View navItemWatchLater;
     private View navItemErrorLog;
     private View navItemSettings;
     private View navItemUpdate;
@@ -118,6 +135,8 @@ public class MainActivity extends AppCompatActivity implements
     private View btnTvOpenMenu;
     private TextView btnTvAccountBadge;
     private TextView tvSubHeaderHint;
+    private TextView tvKidsLockBadge;
+    private TextView tvSleepTimerHeaderBadge;
     private TextView tvRealtimeClock;
     private TextView tvRealtimeDate;
     private TextView btnClearHistory;
@@ -162,6 +181,31 @@ public class MainActivity extends AppCompatActivity implements
     private boolean hasCheckedUpdateOnStartup = false;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final SleepTimerManager.Listener sleepTimerListener = new SleepTimerManager.Listener() {
+        @Override
+        public void onSleepTimerUpdated(boolean active, long remainingMs) {
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (tvSleepTimerHeaderBadge != null) {
+                    if (active) {
+                        tvSleepTimerHeaderBadge.setText("⏰ " + SleepTimerManager.formatRemainingShort(remainingMs));
+                        tvSleepTimerHeaderBadge.setVisibility(View.VISIBLE);
+                    } else {
+                        tvSleepTimerHeaderBadge.setVisibility(View.GONE);
+                    }
+                }
+            });
+        }
+
+        @Override
+        public void onSleepTimerExpired() {
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                Toast.makeText(MainActivity.this, "⏰ Hẹn giờ tắt: Ứng dụng đang tự động tắt...", Toast.LENGTH_LONG).show();
+                finishAffinity();
+            });
+        }
+    };
     private final Runnable clockRunnable = new Runnable() {
         @Override
         public void run() {
@@ -182,9 +226,12 @@ public class MainActivity extends AppCompatActivity implements
             setupSidebarInteractions();
             setupRecyclerViews();
             applyAdaptiveLayout();
+            SleepTimerManager.getInstance().addListener(sleepTimerListener);
 
-            // Select Default Section (Home)
-            selectSection(SECTION_HOME);
+            // Respect Parental Kids Lock on launch
+            int initialSection = KidsLockManager.isEnabled(this) ? SECTION_KIDS : SECTION_HOME;
+            updateKidsLockBadge();
+            selectSection(initialSection);
 
             // Daily Auto-Refresh on app launch
             checkDailyAutoRefresh(false);
@@ -227,6 +274,7 @@ public class MainActivity extends AppCompatActivity implements
 
         updateClock();
         updateTvAccountBadge();
+        updateKidsLockBadge();
         refreshWatchProgressMapAsync();
         mainHandler.removeCallbacks(clockRunnable);
         mainHandler.post(clockRunnable);
@@ -307,24 +355,70 @@ public class MainActivity extends AppCompatActivity implements
         if (btnTvAccountBadge == null) {
             return;
         }
-        boolean loggedIn = com.youtubetv.lite44.network.YouTubeOAuthManager.getInstance().isLoggedIn();
-        btnTvAccountBadge.setText(loggedIn ? "TV" : "S");
+        com.youtubetv.lite44.network.YouTubeOAuthManager oauth =
+                com.youtubetv.lite44.network.YouTubeOAuthManager.getInstance();
+        if (!oauth.isConfigured()) {
+            btnTvAccountBadge.setVisibility(View.GONE);
+            return;
+        }
+        btnTvAccountBadge.setVisibility(View.VISIBLE);
+        btnTvAccountBadge.setText(oauth.isLoggedIn() ? "TV" : "S");
+    }
+
+    private void updateKidsLockBadge() {
+        boolean locked = KidsLockManager.isEnabled(this);
+        if (tvKidsLockBadge != null) {
+            tvKidsLockBadge.setVisibility(locked ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void guardKidsLock(final Runnable onAllowed) {
+        if (!KidsLockManager.isEnabled(this)) {
+            if (onAllowed != null) onAllowed.run();
+            return;
+        }
+        KidsLockManager.showPinDialog(
+                this,
+                "🔒 Chế độ Trẻ em đang bật",
+                "Nhập mã PIN 4 số của phụ huynh để tiếp tục",
+                new KidsLockManager.PinCallback() {
+                    @Override
+                    public void onPinSubmitted(String pin, Runnable showErrorAndReset, Runnable dismissDialog) {
+                        if (KidsLockManager.verifyPin(MainActivity.this, pin)) {
+                            dismissDialog.run();
+                            if (onAllowed != null) onAllowed.run();
+                        } else {
+                            showErrorAndReset.run();
+                        }
+                    }
+
+                    @Override
+                    public void onCancelled() {
+                    }
+                });
     }
 
     private void refreshWatchProgressMapAsync() {
-        new Thread(() -> {
+        if (ioExecutor.isShutdown()) return;
+        ioExecutor.execute(() -> {
             try {
                 final Map<String, Integer> map = HistoryDbHelper.getInstance(MainActivity.this)
                         .getRecentWatchProgressMap();
                 runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed() || tvShelfAdapter == null) {
+                    if (isFinishing() || isDestroyed()) {
                         return;
                     }
-                    tvShelfAdapter.updateWatchProgressMap(map);
+                    if (tvShelfAdapter != null) {
+                        tvShelfAdapter.updateWatchProgressMap(map);
+                    }
+                    if (videoGridAdapter != null) {
+                        videoGridAdapter.setWatchProgressMap(map);
+                        videoGridAdapter.notifyDataSetChanged();
+                    }
                 });
             } catch (Throwable ignored) {
             }
-        }).start();
+        });
     }
 
     private int dpToPx(int dp) {
@@ -347,6 +441,7 @@ public class MainActivity extends AppCompatActivity implements
         navItemTrending = findViewById(R.id.navItemTrending);
         navItemHistory = findViewById(R.id.navItemHistory);
         navItemFavorites = findViewById(R.id.navItemFavorites);
+        navItemWatchLater = findViewById(R.id.navItemWatchLater);
         navItemErrorLog = findViewById(R.id.navItemErrorLog);
         navItemSettings = findViewById(R.id.navItemSettings);
         navItemUpdate = findViewById(R.id.navItemUpdate);
@@ -365,6 +460,8 @@ public class MainActivity extends AppCompatActivity implements
         btnTvOpenMenu = findViewById(R.id.btnTvOpenMenu);
         btnTvAccountBadge = findViewById(R.id.btnTvAccountBadge);
         tvSubHeaderHint = findViewById(R.id.tvSubHeaderHint);
+        tvKidsLockBadge = findViewById(R.id.tvKidsLockBadge);
+        tvSleepTimerHeaderBadge = findViewById(R.id.tvSleepTimerHeaderBadge);
         tvRealtimeClock = findViewById(R.id.tvRealtimeClock);
         tvRealtimeDate = findViewById(R.id.tvRealtimeDate);
         btnClearHistory = findViewById(R.id.btnClearHistory);
@@ -395,7 +492,8 @@ public class MainActivity extends AppCompatActivity implements
         tvBottomErrorLogText = findViewById(R.id.tvBottomErrorLogText);
 
         if (btnTvQuickSearch != null) {
-            btnTvQuickSearch.setOnClickListener(v -> startActivity(new Intent(MainActivity.this, SearchActivity.class)));
+            btnTvQuickSearch.setOnClickListener(v -> guardKidsLock(() ->
+                    startActivity(new Intent(MainActivity.this, SearchActivity.class))));
             btnTvQuickSearch.setOnKeyListener((v, keyCode, event) -> {
                 if (event.getAction() == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
                     expandSidebar();
@@ -406,6 +504,14 @@ public class MainActivity extends AppCompatActivity implements
                 return false;
             });
             setupFocusAnimation(btnTvQuickSearch);
+        }
+        if (tvKidsLockBadge != null) {
+            tvKidsLockBadge.setOnClickListener(v -> showKidsLockToggleDialog());
+            setupFocusAnimation(tvKidsLockBadge);
+        }
+        if (tvSleepTimerHeaderBadge != null) {
+            tvSleepTimerHeaderBadge.setOnClickListener(v -> guardKidsLock(this::showSleepTimerDialog));
+            setupFocusAnimation(tvSleepTimerHeaderBadge);
         }
         if (btnTvRegionBadge != null) {
             btnTvRegionBadge.setOnClickListener(v -> {
@@ -433,10 +539,10 @@ public class MainActivity extends AppCompatActivity implements
         }
 
         if (btnPhoneSearch != null) {
-            btnPhoneSearch.setOnClickListener(v -> {
+            btnPhoneSearch.setOnClickListener(v -> guardKidsLock(() -> {
                 Intent intent = new Intent(MainActivity.this, SearchActivity.class);
                 startActivity(intent);
-            });
+            }));
         }
         if (btnPhoneRefresh != null) {
             btnPhoneRefresh.setOnClickListener(v -> {
@@ -447,51 +553,66 @@ public class MainActivity extends AppCompatActivity implements
             });
         }
         if (btnPhoneUpdate != null) {
-            btnPhoneUpdate.setOnClickListener(v -> triggerUpdateCheck(true));
+            btnPhoneUpdate.setOnClickListener(v -> guardKidsLock(() -> triggerUpdateCheck(true)));
         }
         if (btnPhoneClearHistory != null) {
             btnPhoneClearHistory.setOnClickListener(v -> confirmClearHistory());
         }
         if (btnPhoneSettings != null) {
-            btnPhoneSettings.setOnClickListener(v -> showSettingsDialog());
+            btnPhoneSettings.setOnClickListener(v -> guardKidsLock(this::showSettingsDialog));
         }
         if (btnPhoneErrorLog != null) {
-            btnPhoneErrorLog.setOnClickListener(v -> {
+            btnPhoneErrorLog.setOnClickListener(v -> guardKidsLock(() -> {
                 Intent intent = new Intent(MainActivity.this, ErrorLogActivity.class);
                 startActivity(intent);
-            });
+            }));
         }
 
         if (btnBottomHome != null) {
-            btnBottomHome.setOnClickListener(v -> selectSection(SECTION_HOME));
+            btnBottomHome.setOnClickListener(v -> selectSectionWithKidsGuard(SECTION_HOME));
         }
         if (btnBottomTrending != null) {
-            btnBottomTrending.setOnClickListener(v -> selectSection(SECTION_TRENDING));
+            btnBottomTrending.setOnClickListener(v -> selectSectionWithKidsGuard(SECTION_TRENDING));
         }
         if (btnBottomFavorites != null) {
-            btnBottomFavorites.setOnClickListener(v -> selectSection(SECTION_FAVORITES));
+            btnBottomFavorites.setOnClickListener(v -> selectSectionWithKidsGuard(SECTION_FAVORITES));
         }
         if (btnBottomHistory != null) {
-            btnBottomHistory.setOnClickListener(v -> selectSection(SECTION_HISTORY));
+            btnBottomHistory.setOnClickListener(v -> selectSectionWithKidsGuard(SECTION_HISTORY));
         }
         if (btnBottomErrorLog != null) {
-            btnBottomErrorLog.setOnClickListener(v -> {
+            btnBottomErrorLog.setOnClickListener(v -> guardKidsLock(() -> {
                 Intent intent = new Intent(MainActivity.this, ErrorLogActivity.class);
                 startActivity(intent);
-            });
+            }));
         }
 
         btnRetry.setOnClickListener(v -> {
-            if (!DeviceUtils.isPhonePortrait(MainActivity.this)) {
+            if (DeviceUtils.isTvUiMode(MainActivity.this)) {
                 selectSection(currentSection);
             } else if (currentCategory != null) {
                 selectCategory(currentCategory);
             }
         });
+        btnRetry.setOnFocusChangeListener((v, hasFocus) -> {
+            btnRetry.setTextColor(hasFocus ? Color.parseColor("#0F0F0F") : Color.WHITE);
+            v.animate().scaleX(hasFocus ? 1.06f : 1.0f).scaleY(hasFocus ? 1.06f : 1.0f).setDuration(110).start();
+        });
+        btnRetry.setOnKeyListener((v, keyCode, event) -> {
+            if (event.getAction() == KeyEvent.ACTION_DOWN
+                    && keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                    && DeviceUtils.isTvUiMode(MainActivity.this)) {
+                expandSidebar();
+                View activeNav = getActiveNavItem();
+                if (activeNav != null) activeNav.requestFocus();
+                return true;
+            }
+            return false;
+        });
 
         btnRefresh.setOnClickListener(v -> {
             Toast.makeText(MainActivity.this, "🔄 Đang làm mới danh sách video...", Toast.LENGTH_SHORT).show();
-            if (!DeviceUtils.isPhonePortrait(MainActivity.this)) {
+            if (DeviceUtils.isTvUiMode(MainActivity.this)) {
                 selectSection(currentSection);
             } else if (currentCategory != null) {
                 selectCategory(currentCategory);
@@ -501,7 +622,7 @@ public class MainActivity extends AppCompatActivity implements
         btnClearHistory.setOnClickListener(v -> confirmClearHistory());
 
         if (btnCheckUpdate != null) {
-            btnCheckUpdate.setOnClickListener(v -> triggerUpdateCheck(true));
+            btnCheckUpdate.setOnClickListener(v -> guardKidsLock(() -> triggerUpdateCheck(true)));
             setupFocusAnimation(btnCheckUpdate);
         }
 
@@ -512,7 +633,7 @@ public class MainActivity extends AppCompatActivity implements
     private void setupSidebarInteractions() {
         navItemSearch.setOnClickListener(v -> {
             collapseSidebar();
-            startActivity(new Intent(MainActivity.this, SearchActivity.class));
+            guardKidsLock(() -> startActivity(new Intent(MainActivity.this, SearchActivity.class)));
         });
         if (navItemRegionBadge != null) {
             navItemRegionBadge.setOnClickListener(v -> {
@@ -531,18 +652,21 @@ public class MainActivity extends AppCompatActivity implements
         navItemTrending.setOnClickListener(v -> selectSectionAndFocusContent(SECTION_TRENDING));
         navItemHistory.setOnClickListener(v -> selectSectionAndFocusContent(SECTION_HISTORY));
         navItemFavorites.setOnClickListener(v -> selectSectionAndFocusContent(SECTION_FAVORITES));
+        if (navItemWatchLater != null) {
+            navItemWatchLater.setOnClickListener(v -> selectSectionAndFocusContent(SECTION_WATCH_LATER));
+        }
         navItemErrorLog.setOnClickListener(v -> {
             collapseSidebar();
-            startActivity(new Intent(MainActivity.this, ErrorLogActivity.class));
+            guardKidsLock(() -> startActivity(new Intent(MainActivity.this, ErrorLogActivity.class)));
         });
         navItemSettings.setOnClickListener(v -> {
             collapseSidebar();
-            showSettingsDialog();
+            guardKidsLock(this::showSettingsDialog);
         });
         if (navItemUpdate != null) {
             navItemUpdate.setOnClickListener(v -> {
                 collapseSidebar();
-                triggerUpdateCheck(true);
+                guardKidsLock(() -> triggerUpdateCheck(true));
             });
         }
 
@@ -550,7 +674,7 @@ public class MainActivity extends AppCompatActivity implements
                 navItemSearch, navItemRegionBadge, navItemHome, navItemShorts,
                 navItemKids, navItemSports, navItemLive, navItemGaming,
                 navItemNews, navItemMusic, navItemTrending, navItemHistory,
-                navItemFavorites, navItemErrorLog, navItemSettings, navItemUpdate
+                navItemFavorites, navItemWatchLater, navItemErrorLog, navItemSettings, navItemUpdate
         };
         for (View sv : sidebarViews) {
             setupSidebarItemFocus(sv);
@@ -561,8 +685,8 @@ public class MainActivity extends AppCompatActivity implements
                 if (v == navItemSearch && navItemRegionBadge != null) {
                     return false;
                 }
-                focusPrimaryContentArea();
                 collapseSidebar();
+                focusPrimaryContentArea();
                 return true;
             }
             return false;
@@ -575,14 +699,30 @@ public class MainActivity extends AppCompatActivity implements
         }
     }
 
-    private void selectSectionAndFocusContent(int section) {
+    private void selectSectionWithKidsGuard(final int section) {
+        if (section == SECTION_KIDS || !KidsLockManager.isEnabled(this)) {
+            selectSection(section);
+            return;
+        }
+        guardKidsLock(() -> selectSection(section));
+    }
+
+    private void selectSectionAndFocusContent(final int section) {
+        if (section != SECTION_KIDS && KidsLockManager.isEnabled(this)) {
+            collapseSidebar();
+            guardKidsLock(() -> {
+                selectSection(section);
+                focusPrimaryContentArea();
+            });
+            return;
+        }
         selectSection(section);
         collapseSidebar();
         focusPrimaryContentArea();
     }
 
     private void focusPrimaryContentArea() {
-        if (!DeviceUtils.isPhonePortrait(this) && rvShelves != null && rvShelves.getVisibility() == View.VISIBLE) {
+        if (DeviceUtils.isTvUiMode(this) && rvShelves != null && rvShelves.getVisibility() == View.VISIBLE) {
             View firstShelf = rvShelves.getChildAt(0);
             if (firstShelf != null) {
                 RecyclerView innerRv = firstShelf.findViewById(R.id.rvShelfVideos);
@@ -628,7 +768,7 @@ public class MainActivity extends AppCompatActivity implements
                 navItemSearch, navItemRegionBadge, navItemHome, navItemShorts,
                 navItemKids, navItemSports, navItemLive, navItemGaming,
                 navItemNews, navItemMusic, navItemTrending, navItemHistory,
-                navItemFavorites, navItemErrorLog, navItemSettings, navItemUpdate
+                navItemFavorites, navItemWatchLater, navItemErrorLog, navItemSettings, navItemUpdate
         };
         for (View sv : sidebarViews) {
             if (sv != null && sv.hasFocus()) {
@@ -639,8 +779,11 @@ public class MainActivity extends AppCompatActivity implements
     }
 
     private void expandSidebar() {
-        if (DeviceUtils.isPhonePortrait(this) || layoutSidebar == null) {
+        if (!DeviceUtils.isTvUiMode(this) || layoutSidebar == null) {
             return;
+        }
+        if (layoutMainContent != null) {
+            layoutMainContent.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         }
         if (isSidebarExpanded && layoutSidebar.getVisibility() == View.VISIBLE) {
             return;
@@ -655,6 +798,9 @@ public class MainActivity extends AppCompatActivity implements
     }
 
     private void collapseSidebar() {
+        if (layoutMainContent != null) {
+            layoutMainContent.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        }
         if (layoutSidebar == null) {
             return;
         }
@@ -718,6 +864,7 @@ public class MainActivity extends AppCompatActivity implements
         });
 
         videoGridAdapter = new VideoGridAdapter(this);
+        videoGridAdapter.setOnVideoLongClickListener(this::showVideoContextMenu);
         videoGridAdapter.setNavigationTargetIds(spanCount, navItemHome != null ? navItemHome.getId() : 0, R.id.rvCategories);
         rvVideos.setAdapter(videoGridAdapter);
 
@@ -746,6 +893,7 @@ public class MainActivity extends AppCompatActivity implements
                 }
                 return true;
             });
+            tvShelfAdapter.setOnVideoLongClickListener(this::showVideoContextMenu);
             rvShelves.setAdapter(tvShelfAdapter);
         }
     }
@@ -768,6 +916,7 @@ public class MainActivity extends AppCompatActivity implements
         if (navItemTrending != null) navItemTrending.setSelected(section == SECTION_TRENDING);
         if (navItemHistory != null) navItemHistory.setSelected(section == SECTION_HISTORY);
         if (navItemFavorites != null) navItemFavorites.setSelected(section == SECTION_FAVORITES);
+        if (navItemWatchLater != null) navItemWatchLater.setSelected(section == SECTION_WATCH_LATER);
 
         btnClearHistory.setVisibility(section == SECTION_HISTORY ? View.VISIBLE : View.GONE);
         if (btnPhoneClearHistory != null) {
@@ -779,11 +928,12 @@ public class MainActivity extends AppCompatActivity implements
         int colorNormal = 0xFFAAAAAA;
         if (tvBottomHomeText != null) tvBottomHomeText.setTextColor(section == SECTION_HOME ? colorSelected : colorNormal);
         if (tvBottomTrendingText != null) tvBottomTrendingText.setTextColor(section == SECTION_TRENDING ? colorSelected : colorNormal);
-        if (tvBottomFavoritesText != null) tvBottomFavoritesText.setTextColor(section == SECTION_FAVORITES ? colorSelected : colorNormal);
+        if (tvBottomFavoritesText != null) tvBottomFavoritesText.setTextColor((section == SECTION_FAVORITES || section == SECTION_WATCH_LATER) ? colorSelected : colorNormal);
         if (tvBottomHistoryText != null) tvBottomHistoryText.setTextColor(section == SECTION_HISTORY ? colorSelected : colorNormal);
         if (tvBottomErrorLogText != null) tvBottomErrorLogText.setTextColor(colorNormal);
 
         categoryList.clear();
+        final int currentYear = Calendar.getInstance().get(Calendar.YEAR);
 
         switch (section) {
             case SECTION_HOME:
@@ -791,7 +941,7 @@ public class MainActivity extends AppCompatActivity implements
                 categoryList.add(new CategoryItem("recommend", "Tất cả gợi ý", "", "🎯"));
                 categoryList.add(new CategoryItem("live_vtv", "🔴 VTV Trực tiếp", "thời sự vtv1 vtv3 trực tiếp hôm nay", "🔴"));
                 categoryList.add(new CategoryItem("trending", "Thịnh hành hôm nay", "xu hướng việt nam hôm nay", "🔥"));
-                categoryList.add(new CategoryItem("music", "Nhạc Remix", "nhạc trẻ remix hot tiktok 2026", "🎵"));
+                categoryList.add(new CategoryItem("music", "Nhạc Remix", "nhạc trẻ remix hot tiktok " + currentYear, "🎵"));
                 categoryList.add(new CategoryItem("comedy", "Hài kịch", "hài việt nam vui nhộn hot nhất", "😂"));
                 categoryList.add(new CategoryItem("news", "Tin tức 24h", "tin tức 24h thời sự hôm nay", "📰"));
                 categoryList.add(new CategoryItem("films", "Phim ngắn", "phim ngắn việt nam triệu view", "🎬"));
@@ -837,16 +987,16 @@ public class MainActivity extends AppCompatActivity implements
             case SECTION_MUSIC:
                 tvSubHeaderHint.setText("🎵 Âm nhạc chọn lọc chất lượng cao");
                 categoryList
-                        .add(new CategoryItem("music_all", "Tất cả Âm nhạc", "nhạc trẻ remix hot tiktok 2026", "🎵"));
+                        .add(new CategoryItem("music_all", "Tất cả Âm nhạc", "nhạc trẻ remix hot tiktok " + currentYear, "🎵"));
                 categoryList.add(
-                        new CategoryItem("music_remix", "Nhạc Trẻ Remix", "nhạc trẻ remix bass cực căng 2026", "🔥"));
+                        new CategoryItem("music_remix", "Nhạc Trẻ Remix", "nhạc trẻ remix bass cực căng " + currentYear, "🔥"));
                 categoryList.add(new CategoryItem("music_bolero", "Bolero Trữ Tình",
                         "nhạc trữ tình bolero chọn lọc hay nhất", "📻"));
                 categoryList.add(new CategoryItem("music_edm", "EDM Sôi Động", "edm việt nam remix cực bốc", "🎧"));
                 categoryList.add(new CategoryItem("music_acoustic", "Acoustic Nhẹ Nhàng",
                         "nhạc acoustic việt nam nhẹ nhàng thư giãn", "🎸"));
                 categoryList
-                        .add(new CategoryItem("music_tet", "Nhạc Tết 2026", "nhạc xuân nhạc tết 2026 mới nhất", "🌸"));
+                        .add(new CategoryItem("music_tet", "Nhạc Xuân " + currentYear, "nhạc xuân nhạc tết " + currentYear + " mới nhất", "🌸"));
                 categoryList.add(new CategoryItem("music_karaoke", "Karaoke Chọn Lọc",
                         "karaoke chọn lọc âm thanh chuẩn beat hay", "🎤"));
                 categoryList.add(
@@ -902,8 +1052,15 @@ public class MainActivity extends AppCompatActivity implements
                 break;
 
             case SECTION_FAVORITES:
-                tvSubHeaderHint.setText("❤️ Danh sách các video & bài hát bạn yêu thích");
-                categoryList.add(new CategoryItem("favorites_all", "Tất cả yêu thích", "", "❤️"));
+                tvSubHeaderHint.setText("❤️ Danh sách các video yêu thích & xem sau");
+                categoryList.add(new CategoryItem("favorites_all", "❤️ Yêu thích", "", "❤️"));
+                categoryList.add(new CategoryItem("watch_later_all", "🕒 Xem sau", "", "🕒"));
+                break;
+
+            case SECTION_WATCH_LATER:
+                tvSubHeaderHint.setText("🕒 Danh sách video lưu Xem sau");
+                categoryList.add(new CategoryItem("watch_later_all", "🕒 Xem sau", "", "🕒"));
+                categoryList.add(new CategoryItem("favorites_all", "❤️ Yêu thích", "", "❤️"));
                 break;
         }
 
@@ -920,7 +1077,7 @@ public class MainActivity extends AppCompatActivity implements
             videoGridAdapter.setNavigationTargetIds(spanCount, activeNavId, R.id.rvCategories);
         }
 
-        if (!DeviceUtils.isPhonePortrait(this) && tvShelfAdapter != null) {
+        if (DeviceUtils.isTvUiMode(this) && tvShelfAdapter != null) {
             loadTvShelvesForSection(section);
         } else if (!categoryList.isEmpty()) {
             selectCategory(categoryList.get(0));
@@ -929,6 +1086,7 @@ public class MainActivity extends AppCompatActivity implements
 
     private void loadTvShelvesForSection(final int section) {
         final int token = ++feedLoadToken;
+        YouTubeApi.getInstance().cancelCallsByTag(YouTubeApi.TAG_FEED_CALL);
         layoutError.setVisibility(View.GONE);
         layoutLoading.setVisibility(View.GONE);
         rvVideos.setVisibility(View.GONE);
@@ -944,32 +1102,50 @@ public class MainActivity extends AppCompatActivity implements
             loadFavoritesVideos();
             return;
         }
-
-        final List<TvShelfItem> shelves = new ArrayList<>();
-        RecommendationEngine.RecommendationInfo rec = null;
-        if (section == SECTION_HOME) {
-            rec = RecommendationEngine.getRecommendation(this);
-            TvShelfItem s0 = new TvShelfItem("recommend", "Đề xuất", rec.query);
-            List<VideoItem> cached = getCachedHomeVideos();
-            if (cached != null && !cached.isEmpty()) {
-                s0.videos.addAll(cached);
-                s0.loading = false;
-            }
-            shelves.add(s0);
-            shelves.add(new TvShelfItem("recent_uploads", "Tải lên gần đây",
-                    "video mới hôm nay việt nam trending"));
-            shelves.add(new TvShelfItem("home_music", "Âm nhạc & Giải trí",
-                    "nhạc trẻ remix bolero hay nhất 2026"));
-            shelves.add(new TvShelfItem("home_live", "TRỰC TIẾP • Thời sự VTV",
-                    "thời sự vtv1 vtv3 trực tiếp hôm nay"));
-        } else {
-            int maxShelves = Math.min(4, categoryList.size());
-            for (int i = 0; i < maxShelves; i++) {
-                CategoryItem c = categoryList.get(i);
-                shelves.add(new TvShelfItem(c.getId(), c.getTitle(), c.getQuery()));
-            }
+        if (section == SECTION_WATCH_LATER) {
+            loadWatchLaterVideos();
+            return;
         }
 
+        if (section == SECTION_HOME) {
+            if (ioExecutor.isShutdown()) return;
+            final int year = Calendar.getInstance().get(Calendar.YEAR);
+            ioExecutor.execute(() -> {
+                final RecommendationEngine.RecommendationInfo rec = RecommendationEngine.getRecommendation(MainActivity.this);
+                final List<VideoItem> cached = getCachedHomeVideos();
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || token != feedLoadToken || tvShelfAdapter == null) {
+                        return;
+                    }
+                    final List<TvShelfItem> shelves = new ArrayList<>();
+                    TvShelfItem s0 = new TvShelfItem("recommend", "Đề xuất", rec.query);
+                    if (cached != null && !cached.isEmpty()) {
+                        s0.videos.addAll(cached);
+                        s0.loading = false;
+                    }
+                    shelves.add(s0);
+                    shelves.add(new TvShelfItem("recent_uploads", "Tải lên gần đây",
+                            "video mới hôm nay việt nam trending"));
+                    shelves.add(new TvShelfItem("home_music", "Âm nhạc & Giải trí",
+                            "nhạc trẻ remix bolero hay nhất " + year));
+                    shelves.add(new TvShelfItem("home_live", "TRỰC TIẾP • Thời sự VTV",
+                            "thời sự vtv1 vtv3 trực tiếp hôm nay"));
+                    bindAndFetchTvShelves(section, token, shelves);
+                });
+            });
+            return;
+        }
+
+        final List<TvShelfItem> shelves = new ArrayList<>();
+        int maxShelves = Math.min(4, categoryList.size());
+        for (int i = 0; i < maxShelves; i++) {
+            CategoryItem c = categoryList.get(i);
+            shelves.add(new TvShelfItem(c.getId(), c.getTitle(), c.getQuery()));
+        }
+        bindAndFetchTvShelves(section, token, shelves);
+    }
+
+    private void bindAndFetchTvShelves(final int section, final int token, final List<TvShelfItem> shelves) {
         tvShelfAdapter.setShelves(shelves);
         refreshWatchProgressMapAsync();
         focusFirstShelfCardDelayed();
@@ -984,47 +1160,48 @@ public class MainActivity extends AppCompatActivity implements
                 if (isFinishing() || token != feedLoadToken) {
                     return;
                 }
-                YouTubeApi.getInstance().searchVideos(shelf.query, new YouTubeApi.ApiCallback<List<VideoItem>>() {
-                    @Override
-                    public void onSuccess(List<VideoItem> result) {
-                        runOnUiThread(() -> {
-                            if (isFinishing() || isDestroyed() || token != feedLoadToken || tvShelfAdapter == null) {
-                                return;
+                YouTubeApi.getInstance().searchVideosWithTag(shelf.query, YouTubeApi.TAG_FEED_CALL,
+                        new YouTubeApi.ApiCallback<List<VideoItem>>() {
+                            @Override
+                            public void onSuccess(List<VideoItem> result) {
+                                runOnUiThread(() -> {
+                                    if (isFinishing() || isDestroyed() || token != feedLoadToken || tvShelfAdapter == null) {
+                                        return;
+                                    }
+                                    if (result != null && !result.isEmpty()) {
+                                        tvShelfAdapter.updateShelfVideos(shelfIdx, result);
+                                        if (isHomePrimary) {
+                                            saveCachedHomeVideos(result);
+                                        }
+                                        if (shelfIdx == 0) {
+                                            focusFirstShelfCardDelayed();
+                                        }
+                                    } else {
+                                        tvShelfAdapter.updateShelfVideos(shelfIdx, shelf.videos);
+                                    }
+                                });
                             }
-                            if (result != null && !result.isEmpty()) {
-                                tvShelfAdapter.updateShelfVideos(shelfIdx, result);
-                                if (isHomePrimary) {
-                                    saveCachedHomeVideos(result);
-                                }
-                                if (shelfIdx == 0) {
-                                    focusFirstShelfCardDelayed();
-                                }
-                            } else {
-                                tvShelfAdapter.updateShelfVideos(shelfIdx, shelf.videos);
-                            }
-                        });
-                    }
 
-                    @Override
-                    public void onError(String error) {
-                        runOnUiThread(() -> {
-                            if (isFinishing() || isDestroyed() || token != feedLoadToken || tvShelfAdapter == null) {
-                                return;
+                            @Override
+                            public void onError(String error) {
+                                runOnUiThread(() -> {
+                                    if (isFinishing() || isDestroyed() || token != feedLoadToken || tvShelfAdapter == null) {
+                                        return;
+                                    }
+                                    tvShelfAdapter.updateShelfVideos(shelfIdx, shelf.videos);
+                                });
                             }
-                            tvShelfAdapter.updateShelfVideos(shelfIdx, shelf.videos);
                         });
-                    }
-                });
             }, delayMs);
         }
     }
 
     private void focusFirstShelfCardDelayed() {
-        if (DeviceUtils.isPhonePortrait(this) || isSidebarExpanded || rvShelves == null) {
+        if (!DeviceUtils.isTvUiMode(this) || isSidebarExpanded || rvShelves == null) {
             return;
         }
         rvShelves.post(() -> {
-            if (isFinishing() || isSidebarExpanded || DeviceUtils.isPhonePortrait(MainActivity.this)) {
+            if (isFinishing() || isSidebarExpanded || !DeviceUtils.isTvUiMode(MainActivity.this)) {
                 return;
             }
             View currentFocus = getCurrentFocus();
@@ -1062,96 +1239,155 @@ public class MainActivity extends AppCompatActivity implements
         this.currentCategory = category;
 
         if ("recommend".equals(category.getId())) {
-            RecommendationEngine.RecommendationInfo rec = RecommendationEngine.getRecommendation(this);
-            tvSubHeaderHint.setText("🎯 " + rec.explanation);
-            loadRecommendationVideos(rec);
+            final int token = ++feedLoadToken;
+            if (ioExecutor.isShutdown()) return;
+            ioExecutor.execute(() -> {
+                final RecommendationEngine.RecommendationInfo rec = RecommendationEngine.getRecommendation(MainActivity.this);
+                final List<VideoItem> cachedList = getCachedHomeVideos();
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || token != feedLoadToken) return;
+                    tvSubHeaderHint.setText("🎯 " + rec.explanation);
+                    loadRecommendationVideos(rec, cachedList);
+                });
+            });
         } else if ("history_all".equals(category.getId()) || currentSection == SECTION_HISTORY) {
             tvSubHeaderHint.setText("🕒 Danh sách video đã xem");
             loadHistoryVideos();
+        } else if ("watch_later_all".equals(category.getId())) {
+            tvSubHeaderHint.setText("🕒 Danh sách video lưu Xem sau");
+            loadWatchLaterVideos();
         } else if ("favorites_all".equals(category.getId()) || currentSection == SECTION_FAVORITES) {
             tvSubHeaderHint.setText("❤️ Danh sách video yêu thích");
             loadFavoritesVideos();
+        } else if (currentSection == SECTION_WATCH_LATER) {
+            tvSubHeaderHint.setText("🕒 Danh sách video lưu Xem sau");
+            loadWatchLaterVideos();
         } else {
             loadVideos(category.getQuery());
         }
     }
 
     private void loadFavoritesVideos() {
-        layoutLoading.setVisibility(View.GONE);
-        List<VideoItem> favList = HistoryDbHelper.getInstance(this).getFavorites(100);
+        final int token = ++feedLoadToken;
+        layoutLoading.setVisibility(View.VISIBLE);
+        if (ioExecutor.isShutdown()) return;
+        ioExecutor.execute(() -> {
+            final List<VideoItem> favList = HistoryDbHelper.getInstance(MainActivity.this).getFavorites(100);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || token != feedLoadToken) return;
+                layoutLoading.setVisibility(View.GONE);
+                if (favList == null || favList.isEmpty()) {
+                    showError("Chưa có video yêu thích nào.\nHãy giữ nút OK (hoặc bấm ⋮) trên video, hoặc nhấn ❤️ trong trình phát để lưu!");
+                    btnRetry.setText("Khám phá Trang chủ");
+                    btnRetry.setOnClickListener(v -> selectSectionWithKidsGuard(SECTION_HOME));
+                } else {
+                    layoutError.setVisibility(View.GONE);
+                    if (DeviceUtils.isTvUiMode(MainActivity.this) && tvShelfAdapter != null) {
+                        rvVideos.setVisibility(View.GONE);
+                        if (rvShelves != null) rvShelves.setVisibility(View.VISIBLE);
+                        tvShelfAdapter.setShelves(buildChunkedLocalShelves("Video yêu thích", "Yêu thích khác", favList));
+                        refreshWatchProgressMapAsync();
+                    } else {
+                        if (rvShelves != null) rvShelves.setVisibility(View.GONE);
+                        rvVideos.setVisibility(View.VISIBLE);
+                        videoGridAdapter.setVideos(favList);
+                        refreshWatchProgressMapAsync();
+                    }
+                }
+            });
+        });
+    }
 
-        if (favList == null || favList.isEmpty()) {
-            showError("Chưa có video yêu thích nào.\nHãy nhấn biểu tượng ❤️ Yêu thích trong khi xem để lưu video vào đây!");
-            btnRetry.setText("Khám phá Trang chủ");
-            btnRetry.setOnClickListener(v -> selectSection(SECTION_HOME));
-        } else {
-            layoutError.setVisibility(View.GONE);
-            if (!DeviceUtils.isPhonePortrait(this) && tvShelfAdapter != null) {
-                rvVideos.setVisibility(View.GONE);
-                if (rvShelves != null) rvShelves.setVisibility(View.VISIBLE);
-                tvShelfAdapter.setShelves(buildChunkedLocalShelves("Video yêu thích", "Yêu thích khác", favList));
-                refreshWatchProgressMapAsync();
-            } else {
-                if (rvShelves != null) rvShelves.setVisibility(View.GONE);
-                rvVideos.setVisibility(View.VISIBLE);
-                videoGridAdapter.setVideos(favList);
-            }
-        }
+    private void loadWatchLaterVideos() {
+        final int token = ++feedLoadToken;
+        layoutLoading.setVisibility(View.VISIBLE);
+        if (ioExecutor.isShutdown()) return;
+        ioExecutor.execute(() -> {
+            final List<VideoItem> watchLaterList = HistoryDbHelper.getInstance(MainActivity.this).getWatchLater(100);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || token != feedLoadToken) return;
+                layoutLoading.setVisibility(View.GONE);
+                if (watchLaterList == null || watchLaterList.isEmpty()) {
+                    showError("Chưa có video nào trong danh sách Xem sau.\nGiữ nút OK trên TV hoặc bấm ⋮ trên điện thoại để thêm video vào Xem sau!");
+                    btnRetry.setText("Khám phá Trang chủ");
+                    btnRetry.setOnClickListener(v -> selectSectionWithKidsGuard(SECTION_HOME));
+                } else {
+                    layoutError.setVisibility(View.GONE);
+                    if (DeviceUtils.isTvUiMode(MainActivity.this) && tvShelfAdapter != null) {
+                        rvVideos.setVisibility(View.GONE);
+                        if (rvShelves != null) rvShelves.setVisibility(View.VISIBLE);
+                        tvShelfAdapter.setShelves(buildChunkedLocalShelves("Danh sách Xem sau", "Xem sau khác", watchLaterList));
+                        refreshWatchProgressMapAsync();
+                    } else {
+                        if (rvShelves != null) rvShelves.setVisibility(View.GONE);
+                        rvVideos.setVisibility(View.VISIBLE);
+                        videoGridAdapter.setVideos(watchLaterList);
+                        refreshWatchProgressMapAsync();
+                    }
+                }
+            });
+        });
     }
 
     private static final String KEY_HOME_CACHE = "cached_home_videos_json";
 
-    private void saveCachedHomeVideos(List<VideoItem> list) {
-        if (list == null || list.isEmpty()) return;
-        new Thread(() -> {
+    private void saveCachedHomeVideos(final List<VideoItem> list) {
+        if (list == null || list.isEmpty() || ioExecutor.isShutdown()) return;
+        final List<VideoItem> copy = new ArrayList<>(list);
+        ioExecutor.execute(() -> {
             try {
-                com.google.gson.Gson gson = new com.google.gson.Gson();
-                String json = gson.toJson(list);
+                String json = SHARED_GSON.toJson(copy);
                 getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                         .edit()
                         .putString(KEY_HOME_CACHE, json)
                         .apply();
             } catch (Throwable ignored) {}
-        }).start();
+        });
     }
 
     private List<VideoItem> getCachedHomeVideos() {
         try {
             String json = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_HOME_CACHE, null);
             if (json != null && !json.isEmpty()) {
-                com.google.gson.Gson gson = new com.google.gson.Gson();
                 java.lang.reflect.Type type = new com.google.gson.reflect.TypeToken<List<VideoItem>>() {}.getType();
-                return gson.fromJson(json, type);
+                return SHARED_GSON.fromJson(json, type);
             }
         } catch (Throwable ignored) {}
         return null;
     }
 
     private void loadHistoryVideos() {
-        layoutLoading.setVisibility(View.GONE);
-        List<VideoItem> historyList = HistoryDbHelper.getInstance(this).getWatchHistory(60);
-
-        if (historyList == null || historyList.isEmpty()) {
-            showError("Chưa có video nào trong lịch sử xem.\nHãy chọn video yêu thích để xem và tự động lưu vào đây!");
-            btnRetry.setText("Khám phá Trang chủ");
-            btnRetry.setOnClickListener(v -> selectSection(SECTION_HOME));
-        } else {
-            layoutError.setVisibility(View.GONE);
-            if (!DeviceUtils.isPhonePortrait(this) && tvShelfAdapter != null) {
-                rvVideos.setVisibility(View.GONE);
-                if (rvShelves != null) rvShelves.setVisibility(View.VISIBLE);
-                tvShelfAdapter.setShelves(buildChunkedLocalShelves("Đã xem gần đây", "Xem trước đó", historyList));
-                refreshWatchProgressMapAsync();
-            } else {
-                if (rvShelves != null) rvShelves.setVisibility(View.GONE);
-                rvVideos.setVisibility(View.VISIBLE);
-                videoGridAdapter.setVideos(historyList);
-            }
-        }
+        final int token = ++feedLoadToken;
+        layoutLoading.setVisibility(View.VISIBLE);
+        if (ioExecutor.isShutdown()) return;
+        ioExecutor.execute(() -> {
+            final List<VideoItem> historyList = HistoryDbHelper.getInstance(MainActivity.this).getWatchHistory(60);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || token != feedLoadToken) return;
+                layoutLoading.setVisibility(View.GONE);
+                if (historyList == null || historyList.isEmpty()) {
+                    showError("Chưa có video nào trong lịch sử xem.\nHãy chọn video yêu thích để xem và tự động lưu vào đây!");
+                    btnRetry.setText("Khám phá Trang chủ");
+                    btnRetry.setOnClickListener(v -> selectSectionWithKidsGuard(SECTION_HOME));
+                } else {
+                    layoutError.setVisibility(View.GONE);
+                    if (DeviceUtils.isTvUiMode(MainActivity.this) && tvShelfAdapter != null) {
+                        rvVideos.setVisibility(View.GONE);
+                        if (rvShelves != null) rvShelves.setVisibility(View.VISIBLE);
+                        tvShelfAdapter.setShelves(buildChunkedLocalShelves("Đã xem gần đây", "Xem trước đó", historyList));
+                        refreshWatchProgressMapAsync();
+                    } else {
+                        if (rvShelves != null) rvShelves.setVisibility(View.GONE);
+                        rvVideos.setVisibility(View.VISIBLE);
+                        videoGridAdapter.setVideos(historyList);
+                        refreshWatchProgressMapAsync();
+                    }
+                }
+            });
+        });
     }
 
-    private void loadRecommendationVideos(RecommendationEngine.RecommendationInfo rec) {
-        final List<VideoItem> cachedList = getCachedHomeVideos();
+    private void loadRecommendationVideos(RecommendationEngine.RecommendationInfo rec, List<VideoItem> cachedList) {
         if (cachedList != null && !cachedList.isEmpty()) {
             layoutLoading.setVisibility(View.GONE);
             layoutError.setVisibility(View.GONE);
@@ -1198,6 +1434,7 @@ public class MainActivity extends AppCompatActivity implements
     private void loadMergedQueries(final String[] queries, final List<VideoItem> cachedList,
             final boolean saveHomeCache) {
         final int token = ++feedLoadToken;
+        YouTubeApi.getInstance().cancelCallsByTag(YouTubeApi.TAG_FEED_CALL);
         @SuppressWarnings("unchecked")
         final List<VideoItem>[] buckets = new List[queries.length];
         final String[] firstError = new String[1];
@@ -1205,7 +1442,8 @@ public class MainActivity extends AppCompatActivity implements
 
         for (int i = 0; i < queries.length; i++) {
             final int bucketIndex = i;
-            YouTubeApi.getInstance().searchVideos(queries[i], new YouTubeApi.ApiCallback<List<VideoItem>>() {
+            YouTubeApi.getInstance().searchVideosWithTag(queries[i], YouTubeApi.TAG_FEED_CALL,
+                    new YouTubeApi.ApiCallback<List<VideoItem>>() {
                 @Override
                 public void onSuccess(List<VideoItem> result) {
                     synchronized (buckets) {
@@ -1295,7 +1533,7 @@ public class MainActivity extends AppCompatActivity implements
                     .show();
 
             if (fromResume) {
-                if (!DeviceUtils.isPhonePortrait(this)) {
+                if (DeviceUtils.isTvUiMode(this)) {
                     selectSection(currentSection);
                 } else if (currentCategory != null) {
                     selectCategory(currentCategory);
@@ -1304,7 +1542,13 @@ public class MainActivity extends AppCompatActivity implements
         } else if (fromResume && currentSection == SECTION_HISTORY) {
             loadHistoryVideos();
         } else if (fromResume && currentSection == SECTION_FAVORITES) {
-            loadFavoritesVideos();
+            if (currentCategory != null && "watch_later_all".equals(currentCategory.getId())) {
+                loadWatchLaterVideos();
+            } else {
+                loadFavoritesVideos();
+            }
+        } else if (fromResume && currentSection == SECTION_WATCH_LATER) {
+            loadWatchLaterVideos();
         }
     }
 
@@ -1334,18 +1578,118 @@ public class MainActivity extends AppCompatActivity implements
                 .setTitle("Xác nhận xóa")
                 .setMessage("Bạn có chắc chắn muốn xóa toàn bộ lịch sử các video đã xem trên thiết bị?")
                 .setPositiveButton("Xóa hết", (dialog, which) -> {
-                    HistoryDbHelper.getInstance(MainActivity.this).clearHistory();
-                    loadHistoryVideos();
-                    Toast.makeText(MainActivity.this, "Đã xóa toàn bộ lịch sử xem", Toast.LENGTH_SHORT).show();
+                    if (ioExecutor.isShutdown()) return;
+                    ioExecutor.execute(() -> {
+                        HistoryDbHelper.getInstance(MainActivity.this).clearHistory();
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            loadHistoryVideos();
+                            Toast.makeText(MainActivity.this, "Đã xóa toàn bộ lịch sử xem", Toast.LENGTH_SHORT).show();
+                        });
+                    });
                 })
                 .setNegativeButton("Hủy", null)
                 .create());
     }
 
+    private void showVideoContextMenu(final VideoItem item) {
+        if (item == null || item.getVideoId().isEmpty() || ioExecutor.isShutdown()) {
+            return;
+        }
+        ioExecutor.execute(() -> {
+            HistoryDbHelper db = HistoryDbHelper.getInstance(MainActivity.this);
+            final boolean isFav = db.isFavorite(item.getVideoId());
+            final boolean isWl = db.isWatchLater(item.getVideoId());
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                List<String> labels = new ArrayList<>();
+                List<Runnable> actions = new ArrayList<>();
+
+                labels.add("▶ Phát ngay");
+                actions.add(() -> openPlayer(item, false));
+
+                labels.add("🎧 Phát chỉ âm thanh (Tắt màn hình)");
+                actions.add(() -> openPlayer(item, true));
+
+                labels.add(isWl ? "✓ Xóa khỏi danh sách Xem sau" : "🕒 Thêm vào danh sách Xem sau");
+                actions.add(() -> {
+                    if (ioExecutor.isShutdown()) return;
+                    ioExecutor.execute(() -> {
+                        final boolean added = HistoryDbHelper.getInstance(MainActivity.this).toggleWatchLater(item);
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            Toast.makeText(MainActivity.this,
+                                    added ? "🕒 Đã thêm vào Xem sau" : "Đã xóa khỏi Xem sau",
+                                    Toast.LENGTH_SHORT).show();
+                            if (currentSection == SECTION_WATCH_LATER
+                                    || (currentCategory != null && "watch_later_all".equals(currentCategory.getId()))) {
+                                loadWatchLaterVideos();
+                            }
+                        });
+                    });
+                });
+
+                labels.add(isFav ? "🤍 Xóa khỏi Video Yêu thích" : "❤️ Thêm vào Video Yêu thích");
+                actions.add(() -> {
+                    if (ioExecutor.isShutdown()) return;
+                    ioExecutor.execute(() -> {
+                        final boolean added = HistoryDbHelper.getInstance(MainActivity.this).toggleFavorite(item);
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            Toast.makeText(MainActivity.this,
+                                    added ? "❤️ Đã thêm vào Yêu thích" : "🤍 Đã xóa khỏi Yêu thích",
+                                    Toast.LENGTH_SHORT).show();
+                            if (currentSection == SECTION_FAVORITES
+                                    && (currentCategory == null || !"watch_later_all".equals(currentCategory.getId()))) {
+                                loadFavoritesVideos();
+                            }
+                        });
+                    });
+                });
+
+                if (currentSection == SECTION_HISTORY) {
+                    labels.add("🗑️ Xóa video này khỏi Lịch sử");
+                    actions.add(() -> {
+                        if (ioExecutor.isShutdown()) return;
+                        ioExecutor.execute(() -> {
+                            HistoryDbHelper.getInstance(MainActivity.this).removeFromHistory(item.getVideoId());
+                            runOnUiThread(() -> {
+                                if (isFinishing() || isDestroyed()) return;
+                                loadHistoryVideos();
+                                Toast.makeText(MainActivity.this, "Đã xóa khỏi lịch sử", Toast.LENGTH_SHORT).show();
+                            });
+                        });
+                    });
+                }
+
+                showManagedDialog(new AlertDialog.Builder(MainActivity.this, R.style.DarkAlertDialog)
+                        .setTitle(item.getTitle())
+                        .setItems(labels.toArray(new String[0]), (d, which) -> {
+                            if (which >= 0 && which < actions.size()) {
+                                actions.get(which).run();
+                            }
+                        })
+                        .setNegativeButton("Đóng", null)
+                        .create());
+            });
+        });
+    }
+
     /**
-     * Modern YouTube TV Settings & Info Dialog
+     * Modern YouTube TV Settings & Info Dialog (offloads error log count & hides unconfigured OAuth)
      */
     private void showSettingsDialog() {
+        if (ioExecutor.isShutdown()) return;
+        ioExecutor.execute(() -> {
+            final int errorLogCount = com.youtubetv.lite44.util.AppErrorLogger.getInstance(MainActivity.this).getEntryCount();
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                openSettingsDialogWithCount(errorLogCount);
+            });
+        });
+    }
+
+    private void openSettingsDialogWithCount(int errorLogCount) {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         boolean isUltraLite = DeviceUtils.isUltraLiteModeEnabled(this);
         String currentQuality = prefs.getString(KEY_PREFERRED_QUALITY, "AUTO");
@@ -1357,94 +1701,167 @@ public class MainActivity extends AppCompatActivity implements
         }
         boolean autoplay = prefs.getBoolean(KEY_AUTOPLAY, true);
         boolean autoUpdate = updatePrefs != null && updatePrefs.isAutoUpdateEnabled();
-        int errorLogCount = com.youtubetv.lite44.util.AppErrorLogger.getInstance(this).getEntryCount();
+        boolean kidsLock = KidsLockManager.isEnabled(this);
+        boolean sleepActive = SleepTimerManager.getInstance().isActive();
+        String sleepLabel = sleepActive
+                ? "⏰ Hẹn giờ tắt ứng dụng (Còn " + SleepTimerManager.getInstance().formatRemainingShort() + ")"
+                : "⏰ Hẹn giờ tắt ứng dụng khi ngủ (Sleep Timer)";
 
-        boolean loggedIn = com.youtubetv.lite44.network.YouTubeOAuthManager.getInstance().isLoggedIn();
+        com.youtubetv.lite44.network.YouTubeOAuthManager oauth =
+                com.youtubetv.lite44.network.YouTubeOAuthManager.getInstance();
 
-        String[] options = new String[] {
-                "🔑 Tài khoản YouTube TV (Chống 403 HD/FHD): " + (loggedIn ? "ĐÃ ĐĂNG NHẬP ✓" : "CHƯA ĐĂNG NHẬP"),
-                "⚡ Chế độ Siêu nhẹ (Tối ưu RAM 512MB): " + (isUltraLite ? "BẬT [Khuyên dùng TV Box]" : "TẮT"),
-                "📺 Độ phân giải mặc định (Hiện tại: " + qualityDesc + ")",
-                "🚀 Bộ giải mã phần cứng (Hiện tại: " + currentCodec + " - Tăng tốc 100%)",
-                "🔁 Tự động phát video kế tiếp: " + (autoplay ? "BẬT" : "TẮT"),
-                "⏰ Hẹn giờ tắt ứng dụng khi ngủ (Sleep Timer)",
-                "⬆️ Kiểm tra & Cập nhật ứng dụng (Hiện tại: v" + BuildConfig.VERSION_NAME + ")",
-                "🔄 Tự động kiểm tra cập nhật khi mở app: " + (autoUpdate ? "BẬT" : "TẮT"),
-                "🔗 Cấu hình link cập nhật (GitHub version.json)",
-                "📋 Nhật ký lỗi & Chẩn đoán (" + errorLogCount + " bản ghi)",
-                "🗑️ Xóa toàn bộ lịch sử xem",
-                "🧹 Dọn sạch bộ nhớ đệm hình ảnh (Cache)",
-                "ℹ️ Thông tin ứng dụng (Phiên bản v" + BuildConfig.VERSION_NAME + ")"
-        };
+        final List<String> labels = new ArrayList<>();
+        final List<Runnable> actions = new ArrayList<>();
+
+        if (oauth.isConfigured()) {
+            labels.add("🔑 Tài khoản YouTube TV: " + (oauth.isLoggedIn() ? "ĐÃ ĐĂNG NHẬP ✓" : "CHƯA ĐĂNG NHẬP"));
+            actions.add(this::showTvLoginDialog);
+        }
+
+        labels.add("🔒 Chế độ Trẻ em (Khóa PIN 4 số): " + (kidsLock ? "ĐANG BẬT ✓" : "TẮT"));
+        actions.add(this::showKidsLockToggleDialog);
+
+        labels.add("⚡ Chế độ Siêu nhẹ (Tối ưu RAM 512MB): " + (isUltraLite ? "BẬT [Khuyên dùng TV Box]" : "TẮT"));
+        actions.add(() -> {
+            boolean newUltra = !isUltraLite;
+            prefs.edit().putBoolean(KEY_ULTRA_LITE, newUltra).apply();
+            Toast.makeText(this, newUltra
+                    ? "⚡ Đã BẬT Chế độ Siêu nhẹ (Tối ưu RAM 512MB, chống giật tuyệt đối)"
+                    : "Đã TẮT Chế độ Siêu nhẹ", Toast.LENGTH_LONG).show();
+            showSettingsDialog();
+        });
+
+        labels.add("📺 Độ phân giải mặc định (Hiện tại: " + qualityDesc + ")");
+        actions.add(this::showQualitySettingsDialog);
+
+        labels.add("🚀 Bộ giải mã phần cứng (Hiện tại: " + currentCodec + " - Tăng tốc 100%)");
+        actions.add(this::showCodecSettingsDialog);
+
+        labels.add("🔁 Tự động phát video kế tiếp: " + (autoplay ? "BẬT" : "TẮT"));
+        actions.add(() -> {
+            boolean newAutoplay = !autoplay;
+            prefs.edit().putBoolean(KEY_AUTOPLAY, newAutoplay).apply();
+            Toast.makeText(this, "Tự động phát video: " + (newAutoplay ? "Đã BẬT" : "Đã TẮT"),
+                    Toast.LENGTH_SHORT).show();
+        });
+
+        labels.add(sleepLabel);
+        actions.add(this::showSleepTimerDialog);
+
+        labels.add("⬆️ Kiểm tra & Cập nhật ứng dụng (Hiện tại: v" + BuildConfig.VERSION_NAME + ")");
+        actions.add(() -> triggerUpdateCheck(true));
+
+        labels.add("🔄 Tự động kiểm tra cập nhật khi mở app: " + (autoUpdate ? "BẬT" : "TẮT"));
+        actions.add(() -> {
+            if (updatePrefs != null) {
+                boolean nextAuto = !autoUpdate;
+                updatePrefs.setAutoUpdateEnabled(nextAuto);
+                Toast.makeText(this,
+                        "Tự kiểm tra cập nhật khi mở app: " + (nextAuto ? "Đã BẬT" : "Đã TẮT"),
+                        Toast.LENGTH_SHORT).show();
+                showSettingsDialog();
+            }
+        });
+
+        labels.add("🔗 Cấu hình link cập nhật (GitHub version.json)");
+        actions.add(this::showUpdateUrlConfigDialog);
+
+        labels.add("📋 Nhật ký lỗi & Chẩn đoán (" + errorLogCount + " bản ghi)");
+        actions.add(() -> startActivity(new Intent(MainActivity.this, ErrorLogActivity.class)));
+
+        labels.add("🗑️ Xóa toàn bộ lịch sử xem");
+        actions.add(this::confirmClearHistory);
+
+        labels.add("🧹 Dọn sạch bộ nhớ đệm hình ảnh (Cache)");
+        actions.add(() -> {
+            if (ioExecutor.isShutdown()) return;
+            ioExecutor.execute(() -> {
+                Glide.get(getApplicationContext()).clearDiskCache();
+                mainHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    Glide.get(getApplicationContext()).clearMemory();
+                    Toast.makeText(MainActivity.this, "🧹 Đã dọn sạch bộ nhớ đệm cache!",
+                            Toast.LENGTH_SHORT).show();
+                });
+            });
+        });
+
+        labels.add("ℹ️ Thông tin ứng dụng (Phiên bản v" + BuildConfig.VERSION_NAME + ")");
+        actions.add(this::showAboutDialog);
 
         showManagedDialog(new AlertDialog.Builder(this, R.style.DarkAlertDialog)
                 .setTitle("⚙️ Cài đặt YouTube TV")
-                .setItems(options, (dialog, which) -> {
-                    switch (which) {
-                        case 0: // YouTube TV OAuth Login
-                            showTvLoginDialog();
-                            break;
-                        case 1: // Ultra-Lite Mode toggle
-                            boolean newUltra = !isUltraLite;
-                            prefs.edit().putBoolean(KEY_ULTRA_LITE, newUltra).apply();
-                            Toast.makeText(this, newUltra ? "⚡ Đã BẬT Chế độ Siêu nhẹ (Tối ưu RAM 512MB, chống giật tuyệt đối)" : "Đã TẮT Chế độ Siêu nhẹ", Toast.LENGTH_LONG).show();
-                            showSettingsDialog();
-                            break;
-                        case 2: // Quality
-                            showQualitySettingsDialog();
-                            break;
-                        case 3: // Codec
-                            showCodecSettingsDialog();
-                            break;
-                        case 4: // Autoplay toggle
-                            boolean newAutoplay = !autoplay;
-                            prefs.edit().putBoolean(KEY_AUTOPLAY, newAutoplay).apply();
-                            Toast.makeText(this, "Tự động phát video: " + (newAutoplay ? "Đã BẬT" : "Đã TẮT"),
-                                    Toast.LENGTH_SHORT).show();
-                            break;
-                        case 5: // Sleep timer
-                            showSleepTimerDialog();
-                            break;
-                        case 6: // Check update now
-                            triggerUpdateCheck(true);
-                            break;
-                        case 7: // Auto-update toggle
-                            if (updatePrefs != null) {
-                                boolean nextAuto = !autoUpdate;
-                                updatePrefs.setAutoUpdateEnabled(nextAuto);
-                                Toast.makeText(this,
-                                        "Tự kiểm tra cập nhật khi mở app: " + (nextAuto ? "Đã BẬT" : "Đã TẮT"),
-                                        Toast.LENGTH_SHORT).show();
-                                showSettingsDialog();
-                            }
-                            break;
-                        case 8: // Configure update URL
-                            showUpdateUrlConfigDialog();
-                            break;
-                        case 9: // Error logs
-                            startActivity(new Intent(MainActivity.this, ErrorLogActivity.class));
-                            break;
-                        case 10: // Clear history
-                            confirmClearHistory();
-                            break;
-                        case 11: // Clear cache
-                            new Thread(() -> {
-                                Glide.get(getApplicationContext()).clearDiskCache();
-                                mainHandler.post(() -> {
-                                    if (isFinishing() || isDestroyed()) return;
-                                    Glide.get(getApplicationContext()).clearMemory();
-                                    Toast.makeText(MainActivity.this, "🧹 Đã dọn sạch bộ nhớ đệm cache!",
-                                            Toast.LENGTH_SHORT).show();
-                                });
-                            }).start();
-                            break;
-                        case 12: // About
-                            showAboutDialog();
-                            break;
+                .setItems(labels.toArray(new String[0]), (dialog, which) -> {
+                    if (which >= 0 && which < actions.size()) {
+                        actions.get(which).run();
                     }
                 })
                 .setPositiveButton("Đóng", null)
                 .create());
+    }
+
+    private void showKidsLockToggleDialog() {
+        if (KidsLockManager.isEnabled(this)) {
+            KidsLockManager.showPinDialog(
+                    this,
+                    "🔓 Tắt Chế độ Trẻ em",
+                    "Nhập mã PIN 4 số hiện tại để tắt khóa Trẻ em",
+                    new KidsLockManager.PinCallback() {
+                        @Override
+                        public void onPinSubmitted(String pin, Runnable showErrorAndReset, Runnable dismissDialog) {
+                            if (KidsLockManager.disableWithPin(MainActivity.this, pin)) {
+                                dismissDialog.run();
+                                updateKidsLockBadge();
+                                Toast.makeText(MainActivity.this, "🔓 Đã TẮT Chế độ Trẻ em", Toast.LENGTH_LONG).show();
+                            } else {
+                                showErrorAndReset.run();
+                            }
+                        }
+
+                        @Override
+                        public void onCancelled() {
+                        }
+                    });
+        } else {
+            KidsLockManager.showPinDialog(
+                    this,
+                    "🔒 Thiết lập mã PIN Trẻ em (Bước 1/2)",
+                    "Nhập mã PIN 4 chữ số mới để khóa ứng dụng ở mục Thiếu nhi",
+                    new KidsLockManager.PinCallback() {
+                        @Override
+                        public void onPinSubmitted(final String firstPin, Runnable showErrorAndReset, Runnable dismissDialog) {
+                            dismissDialog.run();
+                            KidsLockManager.showPinDialog(
+                                    MainActivity.this,
+                                    "🔒 Xác nhận mã PIN (Bước 2/2)",
+                                    "Nhập lại mã PIN 4 chữ số vừa chọn",
+                                    new KidsLockManager.PinCallback() {
+                                        @Override
+                                        public void onPinSubmitted(String confirmPin, Runnable err2, Runnable dismiss2) {
+                                            if (firstPin.equals(confirmPin)
+                                                    && KidsLockManager.enableWithPin(MainActivity.this, firstPin)) {
+                                                dismiss2.run();
+                                                updateKidsLockBadge();
+                                                selectSection(SECTION_KIDS);
+                                                Toast.makeText(MainActivity.this,
+                                                        "🔒 Đã BẬT Chế độ Trẻ em! Ứng dụng chỉ hiển thị mục Thiếu nhi.",
+                                                        Toast.LENGTH_LONG).show();
+                                            } else {
+                                                err2.run();
+                                            }
+                                        }
+
+                                        @Override
+                                        public void onCancelled() {
+                                        }
+                                    });
+                        }
+
+                        @Override
+                        public void onCancelled() {
+                        }
+                    });
+        }
     }
 
     private void showQualitySettingsDialog() {
@@ -1501,29 +1918,24 @@ public class MainActivity extends AppCompatActivity implements
         };
         final int[] minutes = new int[] { 0, 15, 30, 45, 60, 90, 120 };
 
+        String title = SleepTimerManager.getInstance().isActive()
+                ? "⏰ Hẹn giờ tắt (Còn " + SleepTimerManager.getInstance().formatRemainingShort() + ")"
+                : "⏰ Hẹn giờ tắt ứng dụng khi ngủ";
+
         showManagedDialog(new AlertDialog.Builder(this, R.style.DarkAlertDialog)
-                .setTitle("⏰ Hẹn giờ tắt ứng dụng khi ngủ")
+                .setTitle(title)
                 .setItems(timerOptions, (dialog, which) -> {
                     int chosenMin = minutes[which];
                     if (chosenMin <= 0) {
-                        mainHandler.removeCallbacks(sleepExitRunnable);
+                        SleepTimerManager.getInstance().cancel();
                         Toast.makeText(this, "Đã TẮT hẹn giờ", Toast.LENGTH_SHORT).show();
                     } else {
-                        mainHandler.removeCallbacks(sleepExitRunnable);
-                        mainHandler.postDelayed(sleepExitRunnable, chosenMin * 60000L);
+                        SleepTimerManager.getInstance().startMinutes(chosenMin);
                         Toast.makeText(this, "Ứng dụng sẽ tự động tắt sau " + chosenMin + " phút", Toast.LENGTH_LONG).show();
                     }
                 })
                 .create());
     }
-
-    private final Runnable sleepExitRunnable = new Runnable() {
-        @Override
-        public void run() {
-            Toast.makeText(MainActivity.this, "⏰ Hẹn giờ tắt: Ứng dụng đang tự động tắt...", Toast.LENGTH_LONG).show();
-            finishAffinity();
-        }
-    };
 
     private void showAboutDialog() {
         String info = "★ YouTube TV Lite v" + com.youtubetv.lite44.BuildConfig.VERSION_NAME
@@ -1767,6 +2179,10 @@ public class MainActivity extends AppCompatActivity implements
 
     @Override
     public void onVideoClick(VideoItem item) {
+        openPlayer(item, false);
+    }
+
+    private void openPlayer(VideoItem item, boolean audioOnly) {
         if (item == null)
             return;
         try {
@@ -1778,6 +2194,9 @@ public class MainActivity extends AppCompatActivity implements
 
             Intent intent = new Intent(this, PlayerActivity.class);
             intent.putExtra("video_item", item);
+            if (audioOnly) {
+                intent.putExtra(PlayerActivity.EXTRA_AUDIO_ONLY, true);
+            }
             startActivity(intent);
         } catch (Throwable t) {
             Log.e(TAG, "Lỗi mở PlayerActivity", t);
@@ -1807,6 +2226,8 @@ public class MainActivity extends AppCompatActivity implements
                 return navItemHistory;
             case SECTION_FAVORITES:
                 return navItemFavorites;
+            case SECTION_WATCH_LATER:
+                return navItemWatchLater != null ? navItemWatchLater : navItemFavorites;
             case SECTION_HOME:
             default:
                 return navItemHome;
@@ -1814,11 +2235,12 @@ public class MainActivity extends AppCompatActivity implements
     }
 
     /**
-     * Adaptively configure layout based on TV vs Phone and Portrait vs Landscape
+     * Adaptively configure layout based on TV/Tablet-Landscape vs Phone (both Portrait and Landscape)
      */
     private void applyAdaptiveLayout() {
-        boolean isPhonePortrait = DeviceUtils.isPhonePortrait(this);
-        if (isPhonePortrait) {
+        boolean tvUi = DeviceUtils.isTvUiMode(this);
+        lastAppliedTvUiMode = tvUi;
+        if (!tvUi) {
             collapseSidebar();
             if (layoutSidebar != null) layoutSidebar.setVisibility(View.GONE);
             if (layoutTvTopBar != null) layoutTvTopBar.setVisibility(View.GONE);
@@ -1855,15 +2277,21 @@ public class MainActivity extends AppCompatActivity implements
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        boolean previousTvUi = lastAppliedTvUiMode != null ? lastAppliedTvUiMode : DeviceUtils.isTvUiMode(this);
         applyAdaptiveLayout();
-        selectSection(currentSection);
+        boolean currentTvUi = DeviceUtils.isTvUiMode(this);
+        // Only reload feed if layout container mode actually changed (avoids wiping phone feed on rotation)
+        if (previousTvUi != currentTvUi) {
+            selectSection(currentSection);
+        }
     }
 
     @Override
     public void onBackPressed() {
-        if (DeviceUtils.isPhonePortrait(this)) {
-            if (currentSection != SECTION_HOME) {
-                selectSection(SECTION_HOME);
+        if (!DeviceUtils.isTvUiMode(this)) {
+            int homeTarget = KidsLockManager.isEnabled(this) ? SECTION_KIDS : SECTION_HOME;
+            if (currentSection != homeTarget) {
+                selectSection(homeTarget);
                 return;
             }
             if (System.currentTimeMillis() - lastBackPressTime < 2000) {
@@ -1875,7 +2303,7 @@ public class MainActivity extends AppCompatActivity implements
             return;
         }
 
-        // 1. If sidebar overlay is NOT open, pressing BACK opens SmartTube Sidebar (Image 4)
+        // 1. If sidebar overlay is NOT open, pressing BACK opens SmartTube Sidebar
         if (!isSidebarExpanded && !isAnySidebarItemFocused()) {
             expandSidebar();
             View activeNav = getActiveNavItem();
@@ -1885,16 +2313,15 @@ public class MainActivity extends AppCompatActivity implements
             }
         }
 
-        // 2. If sidebar IS open and not in Home section, switch back to Home shelves cleanly
-        if (currentSection != SECTION_HOME) {
-            selectSection(SECTION_HOME);
-            if (navItemHome != null) {
-                navItemHome.requestFocus();
-            }
+        // 2. If sidebar IS open on a secondary section, pressing BACK collapses sidebar cleanly back to current shelf
+        int homeTarget = KidsLockManager.isEnabled(this) ? SECTION_KIDS : SECTION_HOME;
+        if (currentSection != homeTarget && (isSidebarExpanded || isAnySidebarItemFocused())) {
+            collapseSidebar();
+            focusPrimaryContentArea();
             return;
         }
 
-        // 3. Double back in Home sidebar to exit cleanly
+        // 3. Double back in Home/Kids sidebar to exit cleanly
         if (System.currentTimeMillis() - lastBackPressTime < 2000) {
             super.onBackPressed();
         } else {
@@ -1923,11 +2350,14 @@ public class MainActivity extends AppCompatActivity implements
 
     @Override
     protected void onDestroy() {
+        SleepTimerManager.getInstance().removeListener(sleepTimerListener);
+        YouTubeApi.getInstance().cancelCallsByTag(YouTubeApi.TAG_FEED_CALL);
         com.youtubetv.lite44.network.YouTubeOAuthManager.getInstance().cancelPolling();
         if (appUpdater != null) {
             appUpdater.shutdown();
             appUpdater = null;
         }
+        ioExecutor.shutdown();
         dismissActiveDialog();
         mainHandler.removeCallbacksAndMessages(null);
         super.onDestroy();

@@ -32,7 +32,9 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="bottom|end"
-                android:layout_margin="6dp"
+                android:layout_marginStart="6dp"
+                android:layout_marginEnd="6dp"
+                android:layout_marginBottom="8dp"
                 android:background="@drawable/bg_duration_badge"
                 android:paddingStart="6dp"
                 android:paddingTop="2dp"
@@ -42,6 +44,18 @@
                 android:textColor="@color/text_white"
                 android:textSize="11sp"
                 android:textStyle="bold" />
+
+            <!-- Watch Progress Bar (YouTube Red) -->
+            <ProgressBar
+                android:id="@+id/pbWatchProgressPhone"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="3dp"
+                android:layout_gravity="bottom"
+                android:max="100"
+                android:progress="0"
+                android:progressDrawable="@drawable/bg_st_seekbar_progress"
+                android:visibility="gone" />
         </FrameLayout>
 
         <!-- Video Info Row: Avatar + Title & Meta -->
